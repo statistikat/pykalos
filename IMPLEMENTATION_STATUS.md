@@ -2019,3 +2019,171 @@ the defect is reporting anything other than the missing marker). The
 warm-start twin `optimize_sarima_from` has no Python entry point; that half
 of the core pin stays core-side. Final `tools/sync-core.py --verify`: PASS at
 `69f83be`, 222 + 116 files.
+
+## M14: pin advanced to ec3f3a6 — X-11 battery + `i_f` pair + k = 0 restructure + 21-I stage 1, with the narrowed refusal gate adopted — 2026-11-28
+
+Pin `69f83be…` → **`ec3f3a64dc2678661f0b2fd899472faa1a0fab8e`** (four core
+commits, batched: `c3706ea` publishes the X-11 diagnostic battery
+`kalos::x13_mstats` (m1..m11, q, qm2) over a finished `X13FitResult`, a
+twelve-case JVM replay, adding `src/x11_mstats.{cpp,hpp}` to the core section;
+`1e2e3c8` publishes `kalos::x13_automatic_irregular_forecast`, the X-13
+irregular-component forecast pair on both envelopes, twelve cases bit-exact;
+`4b06d78` restructures the k = 0 dense-difference steps behind the witness gate
+with the frozen 24-arm panel accepted BYTE-IDENTICAL and the corpus-worst JVM
+ratio cut to 4.2x; `ec3f3a6` lands 21-I stage 1 — the CEDM ATD machine wired
+into the automatic driver, bit-for-bit against the frozen JVM TD-only battery —
+and NARROWS the refusal gate: the calendar, easter and user flags refuse
+verbatim (string unchanged) while `automatic_trading_days` runs the machine).
+`64c5804` and `2306b1e` between them are measurement dossiers touching only
+`docs/` and probe corpora outside this snapshot's allowlists — no core source,
+no manifest core section.
+
+**Feature-carry scope (battery + `i_f`): lock and certification only.** The
+two feature commits are additive C++ entries with no binding surface here: the
+bindings reference neither `x13_mstats` nor `x13_automatic_irregular_forecast`
+(grep of `bindings/` is empty) and the automatic result dict is a curated
+projection (probe: no `x11_mstats`/`irregular_forecast` keys; `diagnostics`
+carries only `combined_seasonality` on this entry). No pykalos ledger entry
+owes a mirror — the upstream rkalos ledger records at each of its carries
+"pykalos carries the same core propagation separately" (rkalos
+`IMPLEMENTATION_STATUS.md:94,215,308,405`). The propagation carried here IS the
+vendor sync plus the build/link witnesses: `src/x11_mstats.cpp` compiles as an
+ordinary core TU (build target 119 → 120, `-ffp-contract=off` carried) and
+archives into `libkalos.a`, and `kalos::x13_automatic_irregular_forecast` is
+`T`-defined in the installed extension (it lives in `x13_automatic.cpp`, an
+already-linked TU, while `x11_mstats.o` is an unreferenced archive member the
+linker does not pull in — there is no Python-boundary surface to expose
+either entry through).
+
+**Manifest and vendor churn `69f83be…` → `ec3f3a6…`: eight upstream blobs, two
+vendor additions, zero removals.** The upstream `tools/source-files.json` core
+section gained exactly `include/kalos/x11_mstats.hpp` + `src/x11_mstats.cpp`
+(**221 → 223**); fixtures (112) unchanged; evidence grew 472 → 624 but ONLY in
+directories outside the pykalos allowlist (`x11-mstats/`, `calendar-detection/`,
+`k0-routing-probe/`, `k0-structural-goldens/`, `x13-automatic-iforecast/`), so
+`vendor/kalos-evidence` stays at **116 files** with the allowlist untouched —
+verified by `diff -r` over the two trees' vendored evidence (identical).
+`--verify` PASS on both sides: **222** source + 116 evidence at `69f83be`
+before the export, **224** source + 116 evidence at `ec3f3a6` after (`Verified
+ec3f3a64…: 224 files in vendor/kalos, 116 files in vendor/kalos-evidence`).
+Churn: `core.lock.json` (commit, manifest sha256, seven file digests rewritten,
+two entries added), the regenerated `include/kalos/revision.hpp`, and the
+seven upstream blobs — `CMakeLists.txt` (+50, the battery registration and the
+k0/ATD build edits), `include/kalos/transformation_decision.hpp` (+16),
+`include/kalos/x13_automatic.hpp` (+73, the td/easter request fields and the
+`i_f` declaration), `src/diffuse_state_space.cpp` (+190, the witness-gated k0
+route), `src/transformation_decision.cpp` (+77, the calendar-aware log-level
+test), `src/x11_mstats.{hpp,cpp}` (new) and `src/x13_automatic.cpp` (+395, the
+ATD machine) — every one **byte-identical to its upstream blob at `ec3f3a6`**
+(verified with `cmp`). Zero fixture re-pins, zero tolerance moves.
+
+**21-I stage 1 refusal-gate adoption (authorized contract change).** pykalos
+pinned the pre-narrowing refusal at four live sites in exactly the mirrored
+table pattern the upstream t01 and the rkalos consumer use: the capabilities
+tuple `bindings/module.cpp:787`, the fail-closed matrix row
+`tests/test_x13_automatic.py:211`, the core-status flag loop
+`tests/test_request_validation.py:448` and the numpy-bool loop
+`tests/test_request_validation.py:148`, with prose at `bindings/module.cpp:862`,
+`src/pykalos/__init__.py:328` and `src/pykalos/_validation.py:15`. The adoption
+mirrors the core's own `t01_status_matrix` update (upstream
+`tests/test_x13_automatic.cpp:641-678`) and the rkalos consumer adoption
+(rkalos `7371ec9`, version `0.1.0.9036`: capabilities string, passthrough docs
+and pin loop in one commit): every loop now covers the three still-deferred
+flags verbatim, and the TD row moves to positive pins — the full-span TD
+request answers `available` with ATD records on the chain, and the
+partial-span TD request answers through the span gate, not the deferred gate
+(`tests/test_request_validation.py` grows exactly one test,
+`test_trading_days_flag_runs_the_atd_machine`). Flag TYPE validation is
+untouched (all four flags still refuse text and numbers before the core call)
+and no td_* option is promoted through the Python boundary — the machine runs
+at the core defaults (`td_clustering = 0` = td2, `td_estimation_eps = 1e-5`,
+`include/kalos/x13_automatic.hpp:124-126`), the same shape the rkalos wrapper
+adopts. Live probes on the installed wheel: `core_version()` reports
+`ec3f3a64dc2678661f0b2fd899472faa1a0fab8e` with the pinned provider line;
+`capabilities().automatic.deferred = ('calendar', 'easter_detection',
+'user_variables')`; the calendar, easter and user refusals answer the verbatim
+unchanged string; the full-span TD fit answers `available`.
+
+**Fresh venvs and provider.** Fresh venvs `SCRATCH/m19-pykalos/venv` and
+`SCRATCH/m19-pykalos/venv-nonumpy` (CPython 3.12.3, pip 25.0.1, pytest 9.2.0,
+pytest-subtests; numpy 2.5.5 in the first only) plus a third witness venv
+`venv-old` for the `69f83be` rebuild. Wheel built per the retained README
+recipe (`env -u LD_LIBRARY_PATH`, bare
+`-DOpenBLAS_ROOT=/data/home/kowa/seasonaladjustment/tmp_opencode/openblas`,
+`-DCMAKE_VERBOSE_MAKEFILE=ON`, `nice -n 10` at `-j4` alongside the sibling
+kalos ASan lane, loadavg-bracketed):
+`pykalos-0.1.0-cp312-cp312-linux_x86_64.whl`, sha256
+`80aa7daed964e7808dc48ca19ed2fec6e1206bf25301f04633f6051454fbe913`. Zero
+compiler warnings (`warning:` count 0 in the audited log). The log enables the
+Fortran compiler (GNU 13.3.0), reports `KALOS_WITH_SLICOT=ON: stationary
+initialization uses the vendored SLICOT SB03MD closure for state order >= 8`,
+and shows all **8** vendored Fortran compiles (8 preprocesses plus 8
+`-fpreprocessed -c` passes) carrying `-ffp-contract=off`. `.so` audit of the
+installed extension: the eight closure symbols `sb03md_`, `sb03mv_`, `sb03mw_`,
+`sb03mx_`, `sb03my_`, `sb04px_`, `mb01rd_` and `select_` are `T`-defined;
+exactly **21** Fortran-named undefined symbols — the `69f83be`-era count — with
+an empty set difference against the pinned provider's exports; `DT_NEEDED`
+unchanged (`libopenblas.so.0`, `libgcc_s`, `libm`, `libc`, `ld`, `libgomp`,
+`libstdc++`, no direct libgfortran). The extension grew 3,238,888 → 3,267,560
+bytes (the battery and the ATD machine). `tools/check-wheel-provider.py
+SCRATCH/openblas`: the JSON is **byte-identical to the `69f83be` lane except
+the `commit` field** (`69f83bed…` → `ec3f3a64…`): `blas_integer_bits` 32,
+external linkage, `OpenBLAS 0.3.34 DYNAMIC_ARCH NO_AFFINITY USE_LOCKING
+SkylakeX SINGLE_THREADED`, library sha256 `84de4eab…420ae3` and source archive
+`cd7e1298…7dfed` unchanged. The package version stays `0.1.0` (like every
+prior sync this commit bumps no package version); CI needs no core-ref edit —
+both workflows read the revision from `core.lock.json` at run time.
+
+**Installed-wheel suite: movement exactly equal to the TD adoption.** 133
+passed, 748 subtests passed, 0 failed, none skipped in 91.63s, repeated in
+87.78s (`LD_LIBRARY_PATH=SCRATCH/openblas/lib`; fresh venv; loadavg-bracketed
+6.17 → 6.50 → 4.67 against the live sibling ASan lane) versus the `69f83be`
+baseline 132/748. The 18-file collection and every per-file pass count are
+identical to the `69f83be` ledger except `test_request_validation.py`:
+combined_seasonality 4, estimation 2, interrupt 1, java_free 1, numpy_interop
+10, preparation 3, provider_import_order 1, request_validation **54 → 55**,
+seats 3, smoke 3, tramo_automatic 14, tramo_calendar 4, tramoseats_fit 5,
+tramo_transform 2, x13_automatic 15, x13_automatic_horizon 3, x13_estimated 5,
+x13_fixed 2. The single +1 is the adoption's new
+`test_trading_days_flag_runs_the_atd_machine`; the TD subtests moved
+one-for-one out of the three loops (fail-closed matrix 5 → 4 rows with two
+positive subtests added, core-status loop 4 → 3, numpy-bool loop 4 → 3 with one
+positive subtest added), so the SUBTEST total holds exactly at 748. The
+sensitive files ran first: `test_seats.py`, `test_provider_import_order.py` and
+`test_numpy_interop.py` gave 14 passed plus 79 subtests in 0.88s (the `69f83be`
+record: 14 plus 79 in 1.07s). The NumPy-free run gave 112 passed, 21 skipped,
+720 subtests passed, 0 failed in 83.23s — the same documented `HAS_NUMPY`
+skips and the same single +1 attribution. Commit-by-commit attribution of the
+movement: `c3706ea` 0 tests, `1e2e3c8` 0 tests (no binding surface, the
+curated-dict probe above), `4b06d78` 0 tests (the byte-identity witness below),
+`64c5804`/`2306b1e` 0 (docs), `ec3f3a6` +1 test and the three re-pinned loops.
+Every pinned JVM-oracle corpus replay — the automatic, horizon, allocation,
+fit, estimated-template and TRAMO/SEATS corpora — passed at its recorded
+tolerances with zero band moves, so the 21-H-era JVM parity anchors hold
+unchanged at the Python boundary.
+
+**Byte-identity spot certification of the k = 0 carry (consumer side).** The
+core accepted `4b06d78` by byte-identity of all outputs over the frozen 24-arm
+panel; the witness here is the same claim through the Python boundary:
+`SCRATCH/m19-pykalos/byte_identity_capture.py` runs the repo's OWN pinned
+request grammar (`tests/test_x13_automatic.py::_run_case` for corpus cases
+`ao_nodet`, `d2`, `mode_logadd`, plus a horizon-extended `forecast=2` variant;
+`tests/test_estimation.py::request` for estimation-control cases `default_full`
+and `default_missing`) and dumps every numeric leaf as exact binary64 hex.
+Rebuilt in-lane — the `69f83be` witness wheel
+`a47875e07324e5f4e236ef08ca713894c690026752eb29fc6aa6479ed882e58d` (built from
+a clean copy of the `f4f4a01` tree, provenance-probed at `69f83bed…` through
+`core_version()`) versus the `ec3f3a6` wheel above, provider and vendored
+corpora byte-identical (`diff -r`) — the two captures are IDENTICAL: 174 KB of
+hex across the six fits, sha256
+`15ba332770df2bd25de7d380528f29e826eca155f4917040b8ec5937f77327aa` on both
+sides (the only differing bytes anywhere are the capture's own
+`pykalos_file` provenance line). The k = 0 restructure and the 21-I landing
+carries move ZERO bits on every pre-existing route. Disclosures: the sibling
+kalos ASan test ran concurrently all lane (ps-checked, loadavg-bracketed, nice
+10 at -j4); the Papierkorb'd m13/m12 lane scripts were no longer on disk when
+this lane opened, so the recipe was reconstructed from the M13 entry above;
+the `x13_mstats` battery entry is compiled and archived but not linked into
+the extension (unreferenced archive member) — flipping it to a Python surface
+is a future binding decision, not this re-pin's scope. Final
+`tools/sync-core.py --verify`: PASS at `ec3f3a6`, 224 + 116 files.

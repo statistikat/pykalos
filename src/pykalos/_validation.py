@@ -12,7 +12,9 @@ from operator import index as _index
 #     float is REFUSED (even an integral one like 12.0), text/bytes/None are
 #     REFUSED. Nothing is ever truncated: 12.9 never becomes 12, 0.9 never
 #     becomes 0.
-#   flags (outliers and the four deferred-detection flags): bool or
+#   flags (outliers and the four detection flags — the three 21-I deferred
+#     detections plus automatic_trading_days, which since core ec3f3a6 runs
+#     the ATD machine; all four validate identically): bool or
 #     numpy.bool_ only. Numbers (1, 0) and text ("False") are REFUSED —
 #     truthiness is never a decision input.
 #   real slots (lower_sigma, upper_sigma): int/float or a numpy numeric

@@ -325,8 +325,12 @@ def x13_automatic(series, *, frequency=12, start_year=1970, start_period=1,
     ``result["status"]`` ("unsupported:<...>" / "failed:<stage>") with
     ``result["available"] = False`` and the provenance echo intact
     (non-monthly, non-finite input, missing policy on the
-    raw entry, deferred calendar/easter/TD/user detection, outlier spans
-    narrower than the series, selection-pass refusals). The X-11 horizons
+    raw entry, deferred calendar/easter/user detection, outlier spans
+    narrower than the series, selection-pass refusals). Automatic
+    trading-days detection (``automatic_trading_days=True``) runs the
+    core's pinned ATD machine at its default clustering and estimation
+    tolerance (21-I stage 1; no td_* options are promoted through this
+    entry). The X-11 horizons
     (``backcast``/``forecast``, month counts; negative meaning |h| annual
     frequencies, normalized by the driver) are IN envelope since item 21-H.4:
     they extend the downstream composition only — estimation, the decision

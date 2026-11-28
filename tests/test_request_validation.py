@@ -146,11 +146,18 @@ class FlagTest(unittest.TestCase):
     def test_numpy_bool_accepted(self):
         # numpy bool_ is the documented accepted scalar: np.bool_(True) on a
         # deferred flag reaches the CORE's deferred status (boundary passed).
+        # 21-I stage 1 (core ec3f3a6): automatic_trading_days is no longer
+        # deferred — np.bool_(True) on it passes the boundary identically and
+        # the core runs the ATD machine ('available'), the same boundary
+        # passage this test pins.
         for flag in ("use_calendar_detection", "use_easter_detection",
-                     "automatic_trading_days", "use_user_variables"):
+                     "use_user_variables"):
             with self.subTest(flag=flag):
                 result = quick_request(**{flag: np.bool_(True)})
                 self.assertEqual(result["status"], DEFERRED)
+        with self.subTest(flag="automatic_trading_days"):
+            result = quick_request(automatic_trading_days=np.bool_(True))
+            self.assertEqual(result["status"], "available")
 
 
 class OutlierSpanTest(unittest.TestCase):
@@ -446,11 +453,27 @@ class CoreStatusPinnedTest(unittest.TestCase):
         self.assertFalse(result["available"])
 
     def test_deferred_detection_flags_keep_core_status(self):
+        # 21-I stage 1 (core ec3f3a6): the calendar, easter and user-variable
+        # flags still answer the deferred status verbatim; the TD row moved to
+        # the positive pins below (mirrors the core's t01_status_matrix and
+        # the rkalos 7371ec9 adoption).
         for flag in ("use_calendar_detection", "use_easter_detection",
-                     "automatic_trading_days", "use_user_variables"):
+                     "use_user_variables"):
             with self.subTest(flag=flag):
                 result = quick_request(**{flag: True})
                 self.assertEqual(result["status"], DEFERRED)
+
+    def test_trading_days_flag_runs_the_atd_machine(self):
+        # 21-I stage 1 (core ec3f3a6): the full-span TD request passes the
+        # narrowed gate and answers 'available'; the partial-span TD request
+        # answers through the span gate, not the deferred gate.
+        result = quick_request(automatic_trading_days=True)
+        self.assertEqual(result["status"], "available")
+        self.assertTrue(result["available"])
+        result = quick_request(automatic_trading_days=True, outliers=True,
+                               outlier_span=(10, 80))
+        self.assertEqual(result["status"], SPAN_ONLY)
+        self.assertFalse(result["available"])
 
     def test_fractional_frequency_never_reaches_core(self):
         # The contrast pair: 4 (well-formed, unsupported) reaches the core,

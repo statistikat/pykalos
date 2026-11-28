@@ -208,8 +208,6 @@ class BoundarySurfaceTest(unittest.TestCase):
              "unsupported:x13 automatic fit defers calendar/easter/TD/user detection (21-I)"),
             ({"use_calendar_detection": True},
              "unsupported:x13 automatic fit defers calendar/easter/TD/user detection (21-I)"),
-            ({"automatic_trading_days": True},
-             "unsupported:x13 automatic fit defers calendar/easter/TD/user detection (21-I)"),
             ({"outliers": True, "outlier_span": (10, 80)},
              "unsupported:x13 automatic fit spans the full series only"),
         ]
@@ -218,6 +216,24 @@ class BoundarySurfaceTest(unittest.TestCase):
                 result = run(**kw)
                 self.assertEqual(result["status"], want)
                 self.assertFalse(result["available"])
+        # 21-I stage 1 (core ec3f3a6) narrowed the refusal gate upstream: the
+        # calendar, easter and user-variable flags still refuse verbatim
+        # (string unchanged); automatic_trading_days now runs the core's
+        # pinned ATD machine at its default clustering and estimation
+        # tolerance (mirrors the core's t01_status_matrix update and the
+        # rkalos 7371ec9 adoption): the full-span TD request passes the gate
+        # and answers 'available', and the partial-span TD request answers
+        # through the span gate, not the deferred gate.
+        with self.subTest(automatic_trading_days=True):
+            result = run(automatic_trading_days=True)
+            self.assertEqual(result["status"], "available")
+            self.assertTrue(result["available"])
+        with self.subTest(automatic_trading_days=True, outlier_span=(10, 80)):
+            result = run(automatic_trading_days=True, outliers=True,
+                         outlier_span=(10, 80))
+            self.assertEqual(result["status"],
+                             "unsupported:x13 automatic fit spans the full series only")
+            self.assertFalse(result["available"])
         # 21-H.4 re-pin (pin f500162): b2573fc refused nonzero horizons with
         # "unsupported:x13 fit requires zero horizons"; the driver deleted that
         # refusal deliberately when it delivered the initialStep forecast route

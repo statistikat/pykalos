@@ -784,7 +784,12 @@ PYBIND11_MODULE(_kalos, m) {
         solvers["differencing_and_initial_arma"] = "pinned_levenberg_marquardt";
         solvers["transform_and_outlier_requests"] = "bfgs";
         automatic["estimation_solver_by_stage"] = solvers;
-        automatic["deferred"] = py::make_tuple("calendar", "easter_detection", "automatic_trading_days", "user_variables");
+        // 21-I stage 1 (core ec3f3a6) narrowed the refusal gate: the calendar,
+        // easter and user-variable flags still refuse verbatim;
+        // automatic_trading_days runs the core's pinned ATD machine at its
+        // default clustering and estimation tolerance (no td_* options are
+        // promoted through this boundary).
+        automatic["deferred"] = py::make_tuple("calendar", "easter_detection", "user_variables");
         automatic["refusals"] = "verbatim unsupported:/failed: statuses from the core; never a silent fallback to the restricted fit";
         automatic["entry_points"] = "pykalos.x13_automatic(), _kalos.x13_automatic_fit()";
         result["automatic"] = automatic;
@@ -859,8 +864,11 @@ PYBIND11_MODULE(_kalos, m) {
         "multivariate. Scope envelope: frequency 12, horizons\n"
         "in months, or negative counts in years (item 21-H.4),\n"
         "the four decomposition modes, full-span outlier detection, transform\n"
-        "function Auto, calendar/easter/TD/user detection deferred (explicit\n"
-        "unsupported status). Shape violations raise std::invalid_argument\n"
+        "function Auto, calendar/easter/user detection deferred (explicit\n"
+        "unsupported status); automatic trading-days detection runs the\n"
+        "core's pinned ATD machine at its default clustering and estimation\n"
+        "tolerance (21-I stage 1; no td_* options are promoted here). Shape\n"
+        "violations raise std::invalid_argument\n"
         "(ValueError in Python). Fail-closed matrix verbatim from the core.\n"
         "Never falls back to the restricted fixed fit.");
 }
