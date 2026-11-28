@@ -2187,3 +2187,160 @@ the `x13_mstats` battery entry is compiled and archived but not linked into
 the extension (unreferenced archive member) — flipping it to a Python surface
 is a future binding decision, not this re-pin's scope. Final
 `tools/sync-core.py --verify`: PASS at `ec3f3a6`, 224 + 116 files.
+
+## M15: pin advanced to f038e0e — 21-I stage 2 Easter battery, with the easter contract adopted at the refusal gate — all pre-existing routes certified byte-identical — 2026-11-28
+
+Pin `ec3f3a6…` → **`f038e0e5d2307fa0b9182bc634c1e46c7f3ad5b3`** (one core
+commit: 21-I stage 2 — the EasterDetectionModule battery wired into the
+automatic driver, replayed bit-for-bit against the frozen JVM Easter battery;
+upstream `tests/test_x13_automatic.cpp:639-677` narrows the t01 deferred loop
+from {calendar, easter, user} to {calendar, user} and pins the easter flag as
+passing the gate exactly like the stage-1 TD flag: full span runs the battery,
+partial span answers through the span gate). Carried core diff at lane start:
+`x13_automatic.{cpp,hpp}` + `CMakeLists.txt` + t01 + the JVM easter evidence
+— no diffuse-path changes.
+
+**Attribution matrix (fixed BEFORE the lane, per the maintainer ruling of
+2026-11-28 — this slice is re-vendor + contract adoption only: no wrapper or
+template admission, no new feature mirrors, no td_clustering surface).**
+(a) suite movement = exactly the easter contract adoption, mirroring upstream
+t01 verbatim (pattern precedents: pykalos `ebaf983` TD adoption, rkalos
+`7371ec9`); (b) zero numeric movement expected — the EAS battery is
+unreachable through the curated result dict without template admission, and
+every JVM-oracle replay must hold at its recorded tolerances; (c) vendor blob
+movement = the upstream stage-2 diff only, every changed blob cmp-verified
+byte-identical upstream. All three claims HOLD, each witnessed below.
+
+**Manifest and vendor churn `ec3f3a6…` → `f038e0e…`: three upstream blobs,
+zero additions, zero removals.** The upstream manifest is unchanged in all
+three sections (core 223, fixtures 112, evidence 624); the stage-2 evidence
+growth lives entirely in `native/calendar-detection/` — outside the pykalos
+evidence allowlist — so `vendor/kalos-evidence` stays at **116 files** with
+the allowlist untouched (`git status` shows no evidence-tree entries).
+`tools/sync-core.py --core ../kalos --revision f038e0e --kind python`
+rewrote exactly `core.lock.json` (commit + four digests), the regenerated
+`include/kalos/revision.hpp`, and the three upstream blobs —
+`CMakeLists.txt` (+8, the battery registration), `include/kalos/x13_automatic.hpp`
+(+62: the `easter_durations{1, 8, 15}`/`easter_estimation_eps` request fields
+and the `AutoEasRecord`, upstream `x13_automatic.hpp:140`-region) and
+`src/x13_automatic.cpp` (+265, the battery wiring) — every one
+**byte-identical to its upstream blob at `f038e0e`** (verified with `cmp`
+against `git show f038e0e:…`). `--verify` PASS on both sides: **224** source
++ 116 evidence at `ec3f3a6` before the export, **224** source + 116 evidence
+at `f038e0e` after (`Verified f038e0e5…: 224 files in vendor/kalos, 116
+files in vendor/kalos-evidence`).
+
+**Easter contract adoption (authorized, slice-scoped).** Live-site inventory
+from `grep easter` over the non-vendor tree, edited exactly where easter
+deferral was asserted: the capabilities tuple `bindings/module.cpp:793`
+(now `('calendar', 'user_variables')`) with its comment at :787-792, the raw
+entry docstring `bindings/module.cpp:869-873`, the Python docstring
+`src/pykalos/__init__.py:328`-region and the flag policy prose
+`src/pykalos/_validation.py:15-19` ("three 21-I deferred detections" → "two
+… plus use_easter_detection, which since core f038e0e runs the
+EasterDetectionModule battery; all four validate identically"). In
+`tests/test_request_validation.py` the core-status loop (:464) and the
+numpy-bool loop (:154) drop the easter row and gain the positive easter
+subtest in the numpy loop, and a new
+`test_easter_flag_runs_the_battery` (:481) mirrors the stage-1 TD test —
+full-span easter answers `available`, partial-span easter answers through the
+span gate. In `tests/test_x13_automatic.py` the fail-closed matrix gains two
+positive easter subtests (:238-247) alongside the TD pins and its comment is
+updated. The calendar and user refusal pins stay VERBATIM (they already read
+`{calendar, user}` after stage 1); the deferred-gate refusal STRING is
+unchanged in the core (`defers calendar/easter/TD/user detection (21-I)`) and
+every pin of it stays verbatim; flag TYPE validation is untouched (all four
+flags still refuse text and numbers before the core call, `FLAGS` at
+`tests/test_request_validation.py:134` unchanged); no easter option
+(`easter_durations`, `easter_estimation_eps`) is promoted through the Python
+boundary — the battery runs at core defaults, the same shape as the stage-1
+TD adoption.
+
+**Fresh wheel and provider.** Wheel built with the retained recipe (`env -u
+LD_LIBRARY_PATH`, `CMAKE_ARGS="-DOpenBLAS_ROOT=tmp_opencode/openblas
+-DCMAKE_VERBOSE_MAKEFILE=ON"`, `CMAKE_BUILD_PARALLEL_LEVEL=4`, `nice -n 10`,
+loadavg-bracketed 2.94 → 8.39): `pykalos-0.1.0-cp312-cp312-linux_x86_64.whl`,
+sha256 `67c89458b1ac5ce31371d3480bb6122bf97cb3e2d597e44e78b1def337133599`.
+Zero compiler warnings (`warning:` count 0), `KALOS_WITH_SLICOT=ON` line
+present, all **8** vendored Fortran compiles carry `-ffp-contract=off`
+(also set as a PUBLIC target property at `vendor/kalos/CMakeLists.txt:145`,
+so it never hinged on the log verbosity), 120/120 targets — same target count
+as the `ec3f3a6` era (stage 2 adds no core TU). `.so` audit: the eight SLICOT
+closure symbols are `T`-defined, the undefined Fortran-named set is
+**byte-identical to the frozen 21-symbol list** (empty diff against the
+`69f83be`-era `undef-fortran.txt`, empty set difference against the pinned
+provider's exports), `DT_NEEDED` unchanged. The extension grew 3,267,560 →
+3,279,880 bytes (the battery). Provider JSON through the installed wheel:
+**byte-identical to the `ebaf983`-era payload except the `commit` field**
+(`ec3f3a64…` → `f038e0e5…`); `blas_integer_bits` 32, external linkage,
+`OpenBLAS 0.3.34 DYNAMIC_ARCH NO_AFFINITY USE_LOCKING SkylakeX
+SINGLE_THREADED`, library sha256 `84de4eab…420ae3` and source archive
+`cd7e1298…7dfed` unchanged; `tools/check-wheel-provider.py` PASS against the
+new lock. Venvs reused read-mostly from the M19 stack (CPython 3.12.3, pytest
+9.2.0, pytest-subtests; numpy 2.5.5 in the first only), wheel installed with
+`--force-reinstall --no-deps`. Live probes on the installed wheel:
+`core_version()` = `f038e0e5d2307fa0b9182bc634c1e46c7f3ad5b3`;
+`capabilities().automatic.deferred = ('calendar', 'user_variables')` exactly;
+calendar and user refusals verbatim; a direct programmatic
+`use_easter_detection=True` request on the quick case answers
+**`available`** with an `eas` decision record on the chain (upstream stage-2
+behavior at the core gate), the partial-span easter request answers
+`unsupported:x13 automatic fit spans the full series only`, and the curated
+result dict keys are UNCHANGED (no `eas` or easter-option key leaks —
+matrix claim (b) at the surface level).
+
+**Installed-wheel suite: movement exactly equal to the easter adoption.**
+numpy venv: **134 passed, 749 subtests passed**, 0 failed, none skipped in
+98.38s, repeated 134/749 in 93.63s (`LD_LIBRARY_PATH=SCRATCH/openblas/lib`,
+loadavg-bracketed 8.04 → 7.37 → 4.96 → 4.96 → 4.40 → 3.48 across the four
+runs) versus the `ec3f3a6` baseline 133/748. NumPy-free run: **113 passed, 21
+skipped, 721 subtests passed**, 0 failed in 83.34s, repeated 113/21/721 in
+84.87s — versus the baseline 112/21/720; the documented 21 `HAS_NUMPY` skips
+are unchanged. The 18-file collection matches the M14 table exactly except
+`test_request_validation.py` **55 → 56**: combined_seasonality 4, estimation
+2, interrupt 1, java_free 1, numpy_interop 10, preparation 3,
+provider_import_order 1, request_validation 56, seats 3, smoke 3,
+tramo_automatic 14, tramo_calendar 4, tramoseats_fit 5, tramo_transform 2,
+x13_automatic 15, x13_automatic_horizon 3, x13_estimated 5, x13_fixed 2.
+Subtest attribution: matrix +2 positive easter subtests, core-status loop
+3 → 2, numpy-bool loop 3 → 2 with the positive easter subtest added (net 0),
+new test +1 — numpy net **+1 subtest, +1 test**; the numpy-free run carries
+the same +1/+1 (the numpy-bool test is skipped there). Nothing else moved.
+The sensitive files ran first: `test_seats.py`,
+`test_provider_import_order.py` and `test_numpy_interop.py` gave 14 passed
+plus 79 subtests in 0.98s (the `ec3f3a6` record: 14 plus 79 in 1.07s). Every
+pinned JVM-oracle corpus replay — automatic, horizon, allocation, fit,
+estimated-template and TRAMO/SEATS — passed at its recorded tolerances with
+zero band moves (matrix claim (b) at the oracle level).
+
+**Byte-identity spot certification of the stage-2 carry (consumer side).**
+The frozen m19 capture driver (`SCRATCH/m19-pykalos/byte_identity_capture.py`,
+read-only reuse: corpus cases `ao_nodet`, `d2`, `mode_logadd` plus the
+`forecast=2` variant, estimation cases `default_full` and
+`default_missing`; every numeric leaf as exact binary64 hex) rerun on the new
+wheel produced 174,468 bytes **byte-identical to the frozen
+`capture-new.json`** of the `ec3f3a6` witness (raw `diff` rc=0 — same venv,
+so not even the provenance line moved); the filtered witness hash
+(`grep -v pykalos_file | sha256sum`) is
+`15ba332770df2bd25de7d380528f29e826eca155f4917040b8ec5937f77327aa` — the same
+value as the `69f83be`/`ec3f3a6` pair. The Easter battery landing moves ZERO
+bits on every pre-existing route (matrix claim (c)'s numeric counterpart).
+
+**Disclosures.** (1) The sibling rkalos 9037 lane was ps-checked at every
+heavy phase: no concurrent kalos/rkalos build or test processes were present
+during this lane; all heavy phases ran `nice -n 10` at `-j4` with the
+loadavg brackets above. (2) The m13-era lane scripts are still gone; the
+recipe was reconstructed from the M14 ledger entry as before. One first build
+attempt passed `CMAKE_VERBOSE_MAKEFILE=ON` as a stray environment variable
+instead of inside `CMAKE_ARGS` (yielding a non-verbose log); it was discarded
+and the lane's wheel is the correctly-quoted rebuild, whose log matches the
+M14 audit shape (172 lines, 0 warnings, the 8 flagged Fortran compiles).
+(3) At lane open the working tree's `ebaf983` was 1 commit ahead of
+`origin/main` (`f4f4a01`), i.e. the prior lane's commit was NOT actually
+pushed; this lane pushed nothing, per its orders. (4) The venvs and the
+capture driver are reused from `SCRATCH/m19-pykalos` (wheel installs with
+`--force-reinstall --no-deps` only; the driver ran read-only with output into
+`SCRATCH/m21-pykalos`). (5) No `td_*` or easter option is exposed at the
+Python boundary; wrapper/template admission of the easter template and the
+td_clustering surface are later slices of the 21-I staged ruling. Final
+`tools/sync-core.py --verify`: PASS at `f038e0e`, 224 + 116 files.

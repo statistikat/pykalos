@@ -216,20 +216,31 @@ class BoundarySurfaceTest(unittest.TestCase):
                 result = run(**kw)
                 self.assertEqual(result["status"], want)
                 self.assertFalse(result["available"])
-        # 21-I stage 1 (core ec3f3a6) narrowed the refusal gate upstream: the
-        # calendar, easter and user-variable flags still refuse verbatim
-        # (string unchanged); automatic_trading_days now runs the core's
+        # 21-I stages 1-2 (cores ec3f3a6 and f038e0e) narrowed the refusal
+        # gate upstream: the calendar and user-variable flags still refuse
+        # verbatim (string unchanged); automatic_trading_days runs the core's
         # pinned ATD machine at its default clustering and estimation
-        # tolerance (mirrors the core's t01_status_matrix update and the
-        # rkalos 7371ec9 adoption): the full-span TD request passes the gate
-        # and answers 'available', and the partial-span TD request answers
-        # through the span gate, not the deferred gate.
+        # tolerance and use_easter_detection runs the core's pinned
+        # EasterDetectionModule battery (mirrors the core's t01_status_matrix
+        # update and the rkalos 7371ec9 adoption): the full-span TD and easter
+        # requests pass the gate and answer 'available', and the partial-span
+        # requests answer through the span gate, not the deferred gate.
         with self.subTest(automatic_trading_days=True):
             result = run(automatic_trading_days=True)
             self.assertEqual(result["status"], "available")
             self.assertTrue(result["available"])
         with self.subTest(automatic_trading_days=True, outlier_span=(10, 80)):
             result = run(automatic_trading_days=True, outliers=True,
+                         outlier_span=(10, 80))
+            self.assertEqual(result["status"],
+                             "unsupported:x13 automatic fit spans the full series only")
+            self.assertFalse(result["available"])
+        with self.subTest(use_easter_detection=True):
+            result = run(use_easter_detection=True)
+            self.assertEqual(result["status"], "available")
+            self.assertTrue(result["available"])
+        with self.subTest(use_easter_detection=True, outlier_span=(10, 80)):
+            result = run(use_easter_detection=True, outliers=True,
                          outlier_span=(10, 80))
             self.assertEqual(result["status"],
                              "unsupported:x13 automatic fit spans the full series only")
