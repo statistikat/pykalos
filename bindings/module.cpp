@@ -62,7 +62,7 @@ const char* const kRequiredRequestKeys[] = {
 };
 const char* const kOptionalRequestKeys[] = {
     "outlier_span", "sigma", "use_calendar_detection", "use_easter_detection",
-    "automatic_trading_days", "use_user_variables",
+    "automatic_trading_days", "td_clustering", "use_user_variables",
 };
 
 bool key_in(const std::string& key, const char* const* list, std::size_t n) {
@@ -163,6 +163,23 @@ bool req_opt_bool(const py::dict& d, const char* key, bool fallback) {
                              + "' must be a Python bool (True/False) or None; got type "
                              + type_name(v) + " — truthiness is never a decision input");
     return py::cast<bool>(v);
+}
+
+// Optional integer field: absent or None -> the header default; a bool or a
+// float is refused (no truncation); the RANGE is the core's decision, not the
+// parser's (only td_clustering uses this today, and the core guards its own
+// clustering ordinal when automatic_trading_days is set).
+int req_opt_int(const py::dict& d, const char* key, int fallback) {
+    if (!d.contains(key)) return fallback;
+    py::object v = py::reinterpret_borrow<py::object>(d[py::str(key)]);
+    if (v.is_none()) return fallback;
+    if (PyBool_Check(v.ptr()) || !PyIndex_Check(v.ptr()))
+        throw py::type_error(std::string("x13_automatic request field '") + key
+                             + "' must be an integer (bool and float are refused, no "
+                               "truncation) or None; got type " + type_name(v));
+    PyObject* as_long = PyNumber_Index(v.ptr());
+    if (!as_long) throw py::error_already_set();
+    return py::cast<int>(py::reinterpret_steal<py::object>(as_long));  // range-checked
 }
 
 double req_double(const py::dict& d, const char* key) {
@@ -362,6 +379,11 @@ kalos::X13AutomaticRequest build_request(const py::dict& d) {
     r.use_calendar_detection = req_opt_bool(d, "use_calendar_detection", false);
     r.use_easter_detection = req_opt_bool(d, "use_easter_detection", false);
     r.automatic_trading_days = req_opt_bool(d, "automatic_trading_days", false);
+    // 21-I stage 3 slice 2: td_clustering is now request data (the core-honored
+    // day_clustering ordinal; absent/None keeps the core header default 0 = td2,
+    // the pre-admission shape, so the default path stays byte-identical). The
+    // core's own gate (x13_automatic.cpp) rejects a clustering outside 0..8.
+    r.td_clustering = req_opt_int(d, "td_clustering", 0);
     r.use_user_variables = req_opt_bool(d, "use_user_variables", false);
     r.seasonal.clear();
     {
@@ -786,10 +808,13 @@ PYBIND11_MODULE(_kalos, m) {
         automatic["estimation_solver_by_stage"] = solvers;
         // 21-I stages 1-2 (cores ec3f3a6 and f038e0e) narrowed the refusal
         // gate: the calendar and user-variable flags still refuse verbatim;
-        // automatic_trading_days runs the core's pinned ATD machine at its
-        // default clustering and estimation tolerance and use_easter_detection
-        // runs the core's pinned EasterDetectionModule battery (no td_* or
-        // easter_* options are promoted through this boundary).
+        // automatic_trading_days runs the core's pinned ATD machine and
+        // use_easter_detection runs the core's pinned EasterDetectionModule
+        // battery. Stage 3 slice 2 (option C, maintainer ruling 2026-11-28)
+        // promotes the ONE td_clustering ordinal through this boundary as
+        // request data (0 = td2 the rsa4 shape, default; 8 = td7 the rsa5c
+        // shape); td_estimation_eps and every easter_* option stay at their
+        // core defaults, unpromoted.
         automatic["deferred"] = py::make_tuple("calendar", "user_variables");
         automatic["refusals"] = "verbatim unsupported:/failed: statuses from the core; never a silent fallback to the restricted fit";
         automatic["entry_points"] = "pykalos.x13_automatic(), _kalos.x13_automatic_fit()";
@@ -867,10 +892,12 @@ PYBIND11_MODULE(_kalos, m) {
         "the four decomposition modes, full-span outlier detection, transform\n"
         "function Auto, calendar/user detection deferred (explicit\n"
         "unsupported status); automatic trading-days detection runs the\n"
-        "core's pinned ATD machine at its default clustering and estimation\n"
-        "tolerance and easter detection runs the core's pinned\n"
-        "EasterDetectionModule battery (21-I stages 1-2; no td_* or easter_*\n"
-        "options are promoted here). Shape\n"
+        "core's pinned ATD machine and easter detection runs the core's pinned\n"
+        "EasterDetectionModule battery (21-I stages 1-2). Stage 3 slice 2\n"
+        "(option C) promotes the td_clustering ordinal as request data (0 =\n"
+        "td2 default, 8 = td7); a clustering outside the core-honored 0..8\n"
+        "range raises here via the core's own guard, while td_estimation_eps\n"
+        "and every easter_* option stay at their core defaults. Shape\n"
         "violations raise std::invalid_argument\n"
         "(ValueError in Python). Fail-closed matrix verbatim from the core.\n"
         "Never falls back to the restricted fixed fit.");

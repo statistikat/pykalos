@@ -127,6 +127,18 @@ class IntegerSlotTest(unittest.TestCase):
         self.assertEqual(result["status"], MONTHLY_ONLY)
         self.assertFalse(result["available"])
 
+    @unittest.skipUnless(HAS_NUMPY, "numpy not installed")
+    def test_td_clustering_numpy_integer_slot(self):
+        # 21-I stage 3 slice 2: td_clustering is an integer slot, so a numpy
+        # integer scalar passes __index__ and runs the ATD machine (rsa5c td7 =
+        # np.int64(8) answers 'available'), while a numpy bool_ is refused — a
+        # bool is never a number, matching the integer-slot doctrine above.
+        result = quick_request(automatic_trading_days=True, td_clustering=np.int64(8))
+        self.assertEqual(result["status"], "available")
+        self.assertTrue(result["available"])
+        with self.assertRaises(TypeError):
+            quick_request(automatic_trading_days=True, td_clustering=np.bool_(True))
+
 
 class FlagTest(unittest.TestCase):
     """Flags are decision inputs: real bools only, truthiness never counts."""
@@ -489,6 +501,40 @@ class CoreStatusPinnedTest(unittest.TestCase):
                                outlier_span=(10, 80))
         self.assertEqual(result["status"], SPAN_ONLY)
         self.assertFalse(result["available"])
+
+    def test_td_clustering_passes_through_to_the_atd_machine(self):
+        # 21-I stage 3 slice 2 (option C, maintainer ruling 2026-11-28): the
+        # td_clustering ordinal is promoted from the core header default to
+        # request data on the automatic-fit surface. The omitted default (0 = the
+        # td2 shape the ATD machine already ran at ec3f3a6) must stay byte-
+        # identical; the core-honored ordinals 0..8 (rsa4 td2 = 0 .. rsa5c td7 =
+        # 8) run the machine and answer 'available' with a td chain record; out of
+        # range or malformed values are refused before the core call.
+        from unittest.mock import patch
+        with self.subTest(td_clustering="default"):
+            with patch.object(pykalos, "x13_automatic_fit",
+                              wraps=pykalos.x13_automatic_fit) as fit:
+                result = quick_request(automatic_trading_days=True)
+            self.assertEqual(result["status"], "available")
+            # the omitted default rides to the raw entry as the core default 0
+            self.assertEqual(fit.call_args.args[0]["td_clustering"], 0)
+        for value in (0, 7, 8):  # rsa4 td2, an intermediate (td6), rsa5c td7
+            with self.subTest(td_clustering=value):
+                result = quick_request(automatic_trading_days=True,
+                                       td_clustering=value)
+                self.assertEqual(result["status"], "available")
+                self.assertTrue(result["available"])
+                self.assertTrue(any(str(rec.get("stage", "")).startswith("atd")
+                                    for rec in result["chain"]),
+                                f"no ATD chain record for td_clustering={value}")
+        for bad in (-1, 9):  # outside the core-honored 0..8 ordinal range
+            with self.subTest(td_clustering=bad):
+                with self.assertRaises(ValueError):
+                    quick_request(automatic_trading_days=True, td_clustering=bad)
+        for bad in (7.0, True, "7", None):  # integer-slot voice
+            with self.subTest(td_clustering=bad):
+                with self.assertRaises(TypeError):
+                    quick_request(automatic_trading_days=True, td_clustering=bad)
 
     def test_fractional_frequency_never_reaches_core(self):
         # The contrast pair: 4 (well-formed, unsupported) reaches the core,

@@ -245,6 +245,19 @@ class BoundarySurfaceTest(unittest.TestCase):
             self.assertEqual(result["status"],
                              "unsupported:x13 automatic fit spans the full series only")
             self.assertFalse(result["available"])
+        # 21-I stage 3 slice 2 (option C, maintainer ruling 2026-11-28): the
+        # td_clustering ordinal is promoted to request data. A full-span request
+        # with automatic_trading_days=True runs the ATD machine at the selected
+        # clustering; 7 (td6) and 8 (td7, the rsa5c shape) answer 'available' and
+        # leave an ATD record on the chain, exactly as the default td2 already did.
+        for td in (7, 8):
+            with self.subTest(automatic_trading_days=True, td_clustering=td):
+                result = run(automatic_trading_days=True, td_clustering=td)
+                self.assertEqual(result["status"], "available")
+                self.assertTrue(result["available"])
+                self.assertTrue(any(str(rec.get("stage", "")).startswith("atd")
+                                    for rec in result["chain"]),
+                                f"no ATD chain record for td_clustering={td}")
         # 21-H.4 re-pin (pin f500162): b2573fc refused nonzero horizons with
         # "unsupported:x13 fit requires zero horizons"; the driver deleted that
         # refusal deliberately when it delivered the initialStep forecast route

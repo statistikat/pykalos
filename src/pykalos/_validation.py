@@ -7,7 +7,7 @@ from operator import index as _index
 #
 # Policy table (also documented on x13_automatic):
 #   integer slots (frequency, start_year, start_period, backcast, forecast,
-#     trend_length): Python int or an integer scalar implementing
+#     trend_length, td_clustering): Python int or an integer scalar implementing
 #     __index__ (numpy integer scalars included). bool is REFUSED, every
 #     float is REFUSED (even an integral one like 12.0), text/bytes/None are
 #     REFUSED. Nothing is ever truncated: 12.9 never becomes 12, 0.9 never

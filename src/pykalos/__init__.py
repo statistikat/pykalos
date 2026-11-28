@@ -69,6 +69,12 @@ _SIGMA_POLICIES = ("legacy", "accurate")
 _MSR_POLICIES = ("jdplus", "x11_five_year_cap")
 _SEASONAL_NAMES = ("stable", "s3x1", "s3x3", "s3x5", "s3x9", "s3x15",
                    "x11default", "msr")
+# The CEDM ATD machine's calendar day_clustering ordinals the pinned core
+# honors (0 = td2 ... 8 = td7, vendor/kalos calendar_generation.hpp). Stage 3
+# slice 2 promotes exactly this set as request data; the default 0 (td2) is the
+# shape the ATD machine already ran at ec3f3a6, so the default path is unchanged.
+_TD_CLUSTERING_ORDINALS = tuple(range(9))
+_TD_CLUSTERING_DEFAULT = 0
 
 
 def _fixed_sequence(value, field):
@@ -293,7 +299,8 @@ def x13_automatic(series, *, frequency=12, start_year=1970, start_period=1,
                   outlier_types=("AO", "LS", "TC", "SO"), outlier_span=None,
                   backcast=0, forecast=0,
                   use_calendar_detection=False, use_easter_detection=False,
-                  automatic_trading_days=False, use_user_variables=False,
+                  automatic_trading_days=False, td_clustering=_TD_CLUSTERING_DEFAULT,
+                  use_user_variables=False,
                   **overrides):
     """Run the automatic-spec X-13 preprocessing pipeline (stage Z, item 21-H).
 
@@ -328,11 +335,17 @@ def x13_automatic(series, *, frequency=12, start_year=1970, start_period=1,
     raw entry, deferred calendar/user detection, outlier spans
     narrower than the series, selection-pass refusals). Automatic
     trading-days detection (``automatic_trading_days=True``) runs the
-    core's pinned ATD machine at its default clustering and estimation
-    tolerance and easter detection (``use_easter_detection=True``) runs
-    the core's pinned EasterDetectionModule battery (21-I stages 1-2; no
-    td_* or easter_* options are promoted through this
-    entry). The X-11 horizons
+    core's pinned ATD machine and easter detection
+    (``use_easter_detection=True``) runs the core's pinned
+    EasterDetectionModule battery (21-I stages 1-2). Stage 3 slice 2
+    (option C) promotes exactly one ATD knob, ``td_clustering``: the
+    core-honored calendar day_clustering ordinal the machine clusters on,
+    an integer in ``0``..``8`` (``0`` = td2, the rsa4 shape and the
+    default the machine already ran at; ``8`` = td7, the rsa5c shape);
+    a value outside that range is refused with ``ValueError`` before the
+    core call. Every other machine option (``td_estimation_eps`` and all
+    ``easter_*`` knobs) stays at its core default and is NOT promoted
+    through this entry. The X-11 horizons
     (``backcast``/``forecast``, month counts; negative meaning |h| annual
     frequencies, normalized by the driver) are IN envelope since item 21-H.4:
     they extend the downstream composition only — estimation, the decision
@@ -354,7 +367,8 @@ def x13_automatic(series, *, frequency=12, start_year=1970, start_period=1,
     ``start_period``,           integral one (``12.9`` and ``12.0`` alike);
     ``backcast``,               text/bytes/``None`` refused.
     ``forecast``,
-    ``trend_length``)
+    ``trend_length``,
+    ``td_clustering``)
     flags (``outliers``,        ``bool``, ``numpy.bool_``. Numbers and text
     ``use_calendar_detection``, refused — the string ``"False"`` would have
     ``use_easter_detection``,   meant ``True`` under truthiness.
@@ -417,6 +431,19 @@ def x13_automatic(series, *, frequency=12, start_year=1970, start_period=1,
                                          "use_easter_detection")
     automatic_trading_days = _request_flag(automatic_trading_days,
                                            "automatic_trading_days")
+    # td_clustering is an integer slot (21-I stage 3 slice 2): __index__ integer
+    # only (bool/float/text refused — no truncation), then a fail-closed range
+    # check against the core-honored day_clustering ordinals, refused BEFORE the
+    # core call in the same voice as the unknown mode/policy/seasonal names. The
+    # default 0 (td2) is the shape the ATD machine already ran at, so the default
+    # request the core sees is unchanged.
+    td_clustering = _request_int(td_clustering, "td_clustering")
+    if td_clustering not in _TD_CLUSTERING_ORDINALS:
+        raise ValueError(
+            f"unknown td_clustering: {td_clustering!r}; the ATD machine honors the "
+            f"calendar day_clustering ordinals {_TD_CLUSTERING_ORDINALS[0]}-"
+            f"{_TD_CLUSTERING_ORDINALS[-1]} (0 = td2 the rsa4 shape, 8 = td7 the "
+            f"rsa5c shape); values outside that range are refused before the core call")
     use_user_variables = _request_flag(use_user_variables, "use_user_variables")
     lower_sigma = _request_float(lower_sigma, "lower_sigma")
     upper_sigma = _request_float(upper_sigma, "upper_sigma")
@@ -457,6 +484,7 @@ def x13_automatic(series, *, frequency=12, start_year=1970, start_period=1,
         "use_calendar_detection": use_calendar_detection,
         "use_easter_detection": use_easter_detection,
         "automatic_trading_days": automatic_trading_days,
+        "td_clustering": td_clustering,
         "use_user_variables": use_user_variables,
     })
     result = x13_automatic_fit(request)

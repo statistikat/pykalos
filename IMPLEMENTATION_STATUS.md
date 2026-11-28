@@ -2344,3 +2344,141 @@ capture driver are reused from `SCRATCH/m19-pykalos` (wheel installs with
 Python boundary; wrapper/template admission of the easter template and the
 td_clustering surface are later slices of the 21-I staged ruling. Final
 `tools/sync-core.py --verify`: PASS at `f038e0e`, 224 + 116 files.
+
+## M16: `td_clustering` promoted at the automatic-fit boundary — 21-I stage 3 slice 2 (option C) — 2026-11-28
+
+**Scope and ruling (verbatim anchor).** Maintainer ruling of 2026-11-28 —
+user "(c)" — admits BOTH pinned automatic templates `rsa4`/`rsa5c`, per
+`kalos/docs/item21-stage3-admission-package-2026-11-28.md` option (C). The
+package's §2 proves the delta rsa4→rsa5c is ONLY `TD2→TD7`, and §7(C)/§8.3
+amend the envelope to promote exactly `td_clustering` (and only it) from a
+pinned default to request data, because rsa5c's td7 shape is otherwise
+inexpressible at the boundary — the package recorded the live gap as
+`x13_automatic(..., td_clustering=8)` → *"TypeError: unexpected x13_automatic
+specification keys: td_clustering"*. This lane is **slice 2** of that ruling:
+it exposes the `td_clustering` pass-through and nothing else. **Wrapper/template
+admission (the rsa4/rsa5c decode tables, the refusal-table polarity flip, the
+M4-gap admission oracles and the §4 borderline-AO disclosure) is slice 3 — no
+template is admitted here and no `rsa4`/`rsa5c` name is un-refused.** The core
+is NOT re-vendored: HEAD stays `5395439` (vendored core `f038e0e`), `core.lock.json`,
+`vendor/kalos`, `vendor/kalos-evidence`, the toolchain and every fixture are
+untouched (the two prior unpushed commits `ebaf983`/`5395439` are built on,
+not edited).
+
+**What moved (pykalos-owned only, five files).** `bindings/module.cpp`:
+`td_clustering` added to `kOptionalRequestKeys`, a new `req_opt_int` helper
+(absent/None → header default; bool/float refused with no truncation; range is
+the core's, not the parser's), and `build_request` forwarding
+`r.td_clustering = req_opt_int(d, "td_clustering", 0)` next to the four
+detection flags; the capabilities comment (`automatic["deferred"]` block) and the
+raw-entry `x13_automatic_fit` docstring honestly restated (they had asserted
+"no td_* options are promoted"). `src/pykalos/__init__.py`: `x13_automatic`
+gains a keyword-only `td_clustering=0` (`_TD_CLUSTERING_DEFAULT`), an
+integer-slot `_request_int` validation and a fail-closed membership check
+against `_TD_CLUSTERING_ORDINALS = tuple(range(9))` (the exact
+`ValueError` voice of the unknown-mode/policy/seasonal names), and the value is
+sent in the request dict; the fail-closed paragraph and the boundary-input
+table of the docstring are synced. `src/pykalos/_validation.py`: the integer-slot
+prose list gains `td_clustering`. No core, vendor, lock, evidence or test
+fixture outside the two files below.
+
+**Accepted set = exactly the core-honored ordinals (live, both directions).**
+Chosen from probes THROUGH the built extension (`SCRATCH/m22-pykalos-env/
+probe_td_clustering.py`, `probe-td.out`), not from reading the header. Through
+the RAW entry (which forwards the ordinal to the core's own gate at
+`vendor/kalos/src/x13_automatic.cpp:2780`):
+`td_clustering ∈ {0,1,2,3,4,5,6,7,8}` with `automatic_trading_days=True` answer
+`status='available'`; `-1` and `9` raise the core's own
+`ValueError: x13 automatic fit td machine requests an unsupported
+clustering/eps` — the throw on 9/-1 and silence on 8 is itself the proof the
+value reaches `r.td_clustering` (a dropped value would leave the header 0 and
+never fire the guard). Through the PRODUCT entry: 0..8 → `available` each with
+an ATD record on the chain (`stage` prefix `atd`); `-1`/`9` → the wrapper's
+fail-closed `ValueError` BEFORE the core; `7.0`/`True`/`"7"`/`None` → the
+integer-slot `TypeError`. So the wrapper's accepted set is exactly the core's
+`[0,8]`, the product layer fails closed outside it, and the raw layer defers
+the range to the core — the established two-layer split. The pass-through is
+REAL, not inert: `default (td 0)` and `td_clustering=8` fits on the quick case
+differ (canonically), so the ordinal actually drives the machine.
+
+**Default-witness (byte-identity).** The omitted default rides to the raw entry
+as `td_clustering=0` (mock introspection: the request dict's key is `0`); the
+`automatic_trading_days=True` default fit is canonically identical to an
+explicit `td_clustering=0` fit AND to a repeat (determinism twin) — the earlier
+`False` was only `NaN != NaN` in a raw dict compare, not a behavioural diff.
+Decisively, the frozen m19 capture driver (`SCRATCH/m19-pykalos/
+byte_identity_capture.py`, read-only reuse: corpus `ao_nodet`/`d2`/`mode_logadd`
++ `forecast=2`, estimation `default_full`/`default_missing`, every numeric leaf
+as exact binary64 hex) run on the candidate wheel reproduces the filtered hash
+`15ba332770df2bd25de7d380528f29e826eca155f4917040b8ec5937f77327aa` — identical
+to the `69f83be`/`ec3f3a6`/`f038e0e` witnesses — and `diff` of the raw captures
+against this lane's own baseline capture returned **rc=0** (same venv, so not
+even the provenance line moved). The default request path moves ZERO bits; the
+core is untouched.
+
+**Fresh venvs, provider and builds (baseline FIRST, then candidate).** Fresh
+isolated venvs `SCRATCH/m22-pykalos-env/venv` (CPython 3.12.3, numpy 2.5.5,
+pytest 9.2.0, pytest-subtests 0.15.0) and `venv-nonumpy` (no numpy) — created
+here rather than reused, so the read-only m19/m21 stack was NOT modified. Wheels
+per the retained recipe (`env -u LD_LIBRARY_PATH`,
+`CMAKE_ARGS="-DOpenBLAS_ROOT=…/tmp_opencode/openblas -DCMAKE_VERBOSE_MAKEFILE=ON"`,
+`CMAKE_BUILD_PARALLEL_LEVEL=4`, `nice -n 10`, loadavg-bracketed): **baseline**
+(built from the pristine HEAD `5395439` tree) `pykalos-…whl` sha256
+`c50a1a76e27e711159f3b04d6932a7a30e39c7262c8760fd45a355afaebb250b`;
+**candidate** sha256 `6f4704ff5a9f0473cc411efc6eb8a40c3a940d175b7e1a4ea72ff207e53abe30`.
+Both: zero compiler warnings, `KALOS_WITH_SLICOT=ON`, 120/120 targets — the
+candidate adds NO core TU (a binding-only recompile, `module.cpp` among the 117
+`-ffp-contract=off` translation units). Provenance through the candidate wheel:
+`core_version() = f038e0e5d2307fa0b9182bc634c1e46c7f3ad5b3`,
+`capabilities().automatic.deferred = ('calendar', 'user_variables')` unchanged,
+`__version__ = 0.1.0`.
+
+**Installed-wheel suite: movement exactly the two edited files (pre-registered
+totals hit to the number).**
+
+| venv    | baseline (HEAD 5395439) | candidate | pre-registered | delta |
+|---------|-------------------------|-----------|----------------|-------|
+| numpy   | 134 / 749 subtests      | **136 / 761** | 136 / 761    | +2 tests, +12 subtests |
+| nonumpy | 113 / 21 skip / 721     | **114 / 22 / 733** | 114 / 22 / 733 | +1 passed, +1 skip, +12 subtests |
+
+Candidate numpy run1 (98.94s) = run2 (97.93s) = **136 passed, 761 subtests** —
+determinism double-run identical. Per-file: `test_x13_automatic.py`
+15 tests / 13→15 subtests (the fail-closed matrix gains the two positive
+`td_clustering` 7 and 8 rows, each `available` + ATD chain record — A);
+`test_request_validation.py` 56→58 tests / 49→59 subtests (the new always-run
+`test_td_clustering_passes_through_to_the_atd_machine` +1 test +10 subtests, and
+the numpy-guarded `test_td_clustering_numpy_integer_slot` +1 test 0 subtests,
+skipped in the nonumpy venv — B/C). All other 16 files match the M15 collection
+table exactly; the sensitive trio (`test_seats.py`,
+`test_provider_import_order.py`, `test_numpy_interop.py`) gave 14 passed + 79
+subtests in 0.94s, unchanged. The calendar/user/easter refusal rows stayed
+VERBATIM (a `git diff` over the tests touches no `calendar`/`user_variables`/
+`easter`/`deferred` line) and passed.
+
+**Version decision.** The pykalos package version stays **`0.1.0`** — every
+commit since the initial repository split (`09858c8`) has kept `0.1.0`; pykalos
+does not encode releases in its version (the real pin is `core.lock.json`,
+which CI reads at run time), and the M4 precedent landed the entire
+`x13_automatic` surface at `0.1.0`. A binding-surface keyword with the core
+pin unchanged bumps nothing. `pyproject.toml` and `CHANGELOG.md` are untouched
+(the `Unreleased` section already tracks the current wheel).
+
+**Slice-3 pointer.** This pass-through is the pykalos prerequisite the slice-3
+rsa5c decode table consumes: with `td_clustering` admitted at the boundary, the
+td7 shape is now expressible, so wrapper admission can map rsa5c → `td7`
+(ordinal 8) and rsa4 → `td2` (ordinal 0) — the wrapper tables, refusal-table
+polarity flip and M4-gap admission oracles, plus the td7 margin-floor
+qualification corpus the package §8.3 asks to ratify, all land in slice 3.
+No `td_estimation_eps` or `easter_*` option is promoted; `deferred` remains
+`('calendar', 'user_variables')`.
+
+**Disclosures.** (1) The sibling rkalos slice-2 lane (`SCRATCH/m22-rkalos-env`,
+`R CMD INSTALL` of `rkalos 0.1.0.9038`) was ps-checked at every heavy phase and
+was live for parts of the candidate build/suite; all heavy phases ran `nice -n
+10` at `-j4` with loadavg brackets ~3–8 on 8 cores. (2) venvs created fresh in
+this lane; the m19 capture driver ran read-only with output into
+`SCRATCH/m22-pykalos-env`, and wheels installed with `--force-reinstall
+--no-deps` only into the fresh venvs (m19/m21 untouched). (3) No push: the
+branch remains ahead of `origin/main` by the two prior unpushed commits plus
+this one; no checkout/reset/clean; `rm -rf` not used.
+
