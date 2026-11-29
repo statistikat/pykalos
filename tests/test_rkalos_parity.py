@@ -1,4 +1,5 @@
 """Reference values from rkalos 0.1.0.9051 at the shared Kalos pin."""
+import math
 import unittest
 
 import pykalos as kalos
@@ -26,6 +27,30 @@ class PublicWorkflows(unittest.TestCase):
             self.assertAlmostEqual(median, 42.25411195067538, places=5)
         for error, reference in zip(future["standard_errors"], [8.4853303017, 8.5890363749, 8.6917692114], strict=True):
             self.assertAlmostEqual(error, reference, places=5)
+
+    def test_delta_uncertainty_and_missing_observation_alignment(self):
+        _, *lines = (EVIDENCE / "x13-refusal-jvm-profiles" / "air.csv").read_text().splitlines()
+        data = list(map(float, lines))
+        data[10] = data[59] = None
+        obj = kalos.arma_objective_setup(data, start=(1949, 1), transformation="log", d=1,
+                                         include_drift=True, ma=[None], forecast_horizon=4, backcast_horizon=2)
+        self.assertTrue(math.isnan(obj["log_jacobian_terms"][10]))
+        self.assertEqual(obj["adjustment_terms"][10], 0)
+        self.assertAlmostEqual(obj["log_jacobian_terms"][0], -math.log(data[0]))
+        z = kalos.arma_optimize(obj)["coordinates"]
+        res = kalos.arma_residuals(obj, z)
+        self.assertEqual(len(res["complete"]["unit_residuals"]), len(data))
+        self.assertTrue(math.isnan(res["complete"]["unit_residuals"][0]))
+        self.assertTrue(math.isnan(res["observed"]["unit_innovations"][10]))
+        for operation, reference in ((kalos.arma_forecasts, .0279444670468172),
+                                     (kalos.interpolation_information, .00379485902734454)):
+            with self.subTest(operation=operation.__name__):
+                delta = operation(obj, z, method="delta_profile_ml")
+                self.assertAlmostEqual(delta["covariance"][0][0], reference, places=9)
+                self.assertAlmostEqual(delta["standard_errors"][0], math.sqrt(reference), places=9)
+                conditional = operation(obj, z)
+                self.assertEqual(delta["conditional_covariance"], conditional["covariance"])
+                self.assertGreater(delta["arma_increment"][0][0], 0)
 
     def test_calendar_templates(self):
         first, *data = (EVIDENCE / "x13-refusal-jvm-profiles" / "air.csv").read_text().splitlines()

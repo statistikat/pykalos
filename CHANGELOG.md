@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- Matched the Kalos pin in rkalos 0.1.0.9051. Added monthly RSA2, RSA4 and RSA5, all quarterly stock presets, SARIMA inference and prediction, individual X-11 stages, and seasonal-adjustment diagnostics.
+- Forecasts and interpolation now report the requested delta-method covariance and its conditional baseline. Prepared log-Jacobian terms preserve missing observations, and residual diagnostics expose vectors aligned to the observation calendar.
+
+- Matched the Kalos pin in rkalos 0.1.0.9052. Added monthly RSA2, RSA4 and RSA5, all quarterly stock presets, SARIMA inference and prediction, individual X-11 stages, and seasonal-adjustment diagnostics.
 
 - Added the fixed-coefficient quarterly/monthly `x13_fit` route with fixed X-11 filters and zero horizons.
 

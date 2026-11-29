@@ -26,6 +26,9 @@ def prepare_inputs(series, *, start=(1970, 1), frequency=12, transformation="non
     mask = [x is None or math.isnan(x) for x in window]
     transformed = prepare_series([0. if missing else x for x, missing in zip(window, mask)],
         missing=mask, transformation=transformation, degree=d + frequency * seasonal_d, source_offset=offset)
+    transformed["adjustment_terms"] = transformed["log_jacobian_terms"]
+    transformed["log_jacobian_terms"] = [math.nan if absent else term for absent, term in
+                                         zip(mask, transformed.pop("transform_jacobian_terms"))]
     return dict(prepared, **transformed, original=window, transformation=transformation,
                 frequency=frequency, d=d, seasonal_d=seasonal_d, mean=mean,
                 forecast_horizon=forecast_horizon, backcast_horizon=backcast_horizon)
@@ -140,8 +143,25 @@ def regression_information(objective, coordinates=None, *, control=None, method=
 def arma_residuals(objective, coordinates=None, *, scale="ml", reporting="accurate"):
     if reporting not in ("accurate", "legacy"):
         raise ValueError("unknown residual reporting mode")
-    return _kalos._arma_residuals(objective, _coordinates(objective, coordinates), scale,
+    out = _kalos._arma_residuals(objective, _coordinates(objective, coordinates), scale,
                                   reporting == "legacy", objective["transformation"] == "log")
+
+    def align(rows, values, available):
+        aligned = [math.nan] * len(objective["values"])
+        if available:
+            for row, value in zip(rows, values, strict=True):
+                aligned[row] = value
+        return aligned
+
+    observed = out["status"] == "available"
+    out["observed"] = {key: align(out["rows"], out[key], observed)
+                       for key in ("unit_innovations", "standardized_innovations")}
+    out["observed"]["rows"] = out["rows"]
+    complete = out["complete"]
+    available = complete["status"] == "available"
+    complete["unit_residuals"] = align(complete["rows"], complete["residuals"], available)
+    complete["scaled_residuals"] = align(complete["rows"], out["scaled_complete_residuals"], available)
+    return out
 
 
 def _delta(method, scale, control):
@@ -152,14 +172,30 @@ def _delta(method, scale, control):
     raise ValueError("conditional uncertainty uses no derivative controls; delta_profile_ml requires ML scale")
 
 
+def _prediction_uncertainty(result):
+    """Publish uncertainty for the requested method and retain its conditional baseline."""
+    if "propagated" in result:
+        propagated = result["propagated"]
+        for field in ("status", "covariance", "standard_errors"):
+            result["conditional_" + field] = result[field]
+            result[field] = propagated[field]
+        result["message"] = propagated["message"]
+        result["arma_increment"] = propagated["increment"]
+    if result["status"] in ("no_requested_predictions", "no_internal_missing"):
+        result["covariance"] = []
+        if "propagated" in result:
+            result["arma_increment"] = []
+
+
 def interpolation_information(objective, coordinates=None, *, scale="ml", method="conditional", control=None):
     out = _kalos._interpolation_information(objective, _coordinates(objective, coordinates), scale,
                                              _delta(method, scale, control), control or {})
     completed = out["fit"]["complete"]
     rows, points = completed["missing_rows"], completed["interpolated"]
     out.update(rows=rows, points=points, original=list(objective["original"]))
-    covariance = out.get("propagated", out)["covariance"]
-    if covariance is not None:
+    _prediction_uncertainty(out)
+    covariance = out["covariance"]
+    if points and covariance is not None:
         out["original_moments"] = prediction_moments(points, covariance, objective["transformation"])
     for row, point in zip(rows, points):
         try:
@@ -190,10 +226,10 @@ def arma_forecasts(objective, coordinates=None, *, forecast_horizon=None, backca
     context = dict(objective["design"], columns=[v[start:stop] for v in objective["columns"]])
     out = _kalos._forecast_information(objective, _coordinates(objective, coordinates), scale,
                                        _delta(method, scale, control), control or {}, context, b, f)
-    propagated = out.get("propagated", out)
-    points, covariance = out["points"], propagated["covariance"]
-    if covariance is not None:
+    _prediction_uncertainty(out)
+    points, covariance = out["points"], out["covariance"]
+    if points and covariance is not None:
         out["original_moments"] = prediction_moments(points, covariance, objective["transformation"])
-    errors = propagated["standard_errors"]
+    errors = out["standard_errors"]
     out.update(backcasts=points[:b], forecasts=points[b:], backcast_errors=errors[b-be:b], forecast_errors=errors[b:b+fe])
     return out

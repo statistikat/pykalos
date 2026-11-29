@@ -44,6 +44,7 @@ void bind_preparation(py::module_& m) {
             adjustment = kalos::likelihood_adjustment(transformed.log_jacobian, transform, degree, source_offset);
         }
         return py::dict("values"_a=transformed.series.values, "log_jacobian_terms"_a=adjustment.terms,
+                        "transform_jacobian_terms"_a=transformed.log_jacobian.values,
                         "log_jacobian"_a=adjustment.log_jacobian, "local_rows"_a=adjustment.local_rows,
                         "source_rows"_a=adjustment.source_rows);
     });

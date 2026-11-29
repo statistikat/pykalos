@@ -1,0 +1,274 @@
+"""Compare the installed Python wheel to reference.R output. Run with the JSON path."""
+import json
+import math
+import sys
+
+import pykalos as p
+
+
+def evaluate(a, modules):
+    results = {}
+
+    def run(name, *args, **kwargs):
+        results[name] = getattr(p, name)(*args, **kwargs)
+        return results[name]
+
+    date = dict(start_year=1949, start_month=1)
+    x = a.copy()
+    x[10] = x[59] = None
+    model = dict(start=(1949, 1), transformation="log")
+    run("capabilities")
+    run("core_version")
+    run("prepare_inputs", x, **model)
+    run("fixed_likelihood", x, ma=[-.35], d=1, **model)
+    run("regression_likelihood", x, ma=[-.35], include_mean=True, **model)
+    params = run("arma_parameter_map", ma=[None], initial={"ma": [.2]})
+    run("arma_decode", params)
+    run("arma_identification", params, 12)
+    obj = run("arma_objective_setup", x, ma=[None], include_drift=True, d=1,
+              forecast_horizon=4, backcast_horizon=2, **model)
+    run("arma_objective", obj)
+    z = run("arma_optimize", obj)["coordinates"]
+    for name in ("arma_information", "regression_information", "arma_residuals",
+                 "interpolation_information", "arma_forecasts"):
+        run(name, obj, z)
+    run("prediction_moments", [.2, .4], [[.1, .02], [.02, .3]], "log")
+    run("x11_filter_spec", "trend", 12)
+    run("x11_musgrave_spec", 12, 13, 3, 3.5)
+    run("x11_seasonal_spec", "s3x3", 12, 1)
+    run("x11_filter", x, "trend", endpoints="mean")
+    run("x11_seasonal_process", a, "s3x3")
+    run("x11_trend_policy", 12, ic_ratio=2.7)
+    run("x11_trend_select", a)
+    plan = run("x11_seasonal_plan", 12, "msr", "d_final")
+    run("x11_msr_table", a, [v / 10 for v in a])
+    run("x11_msr_policy", 3.8)
+    run("x11_msr_pilot", a)
+    selection = run("x11_msr_select", a)
+    run("x11_msr_resolve", plan, selection)
+    run("x11_seasonal_normalize", a, "s3x3", extend=2)
+    run("x11_initial_additive", a, "s3x3")
+    run("tramo_critical_value", len(a))
+    run("tramo_seasonality", a)
+    run("tramo_transform_decision", a, -.95, 1e-7)
+    run("tramo_prepare_model", x, "TR3", **date)
+    run("tramo_differencing_decision", a)
+    run("monthly_adjusted_seasonality", a, 1)
+    run("native_residual_trading_days_tests", a, [v / 10 for v in a], 1949, 1)
+    airline = dict(d=1, bd=1, theta=[-.5], btheta=[-.4], **date)
+    run("seats_extract_wk", a, 2, **airline)
+    run("seats_from_tramo", a, 240, 131, 2, **airline)
+    run("native_tramoseats_fit", a, template="RSA5", forecast=4, **date)
+    run("native_tramo_preprocess", a, "TRfull", **date)
+    run("native_x13_fit", a, seasonal=["s3x3"] * 12, trend_length=13, start_year=1949)
+    run("native_x13_estimated_fit", a, template="RSA2c", **date)
+    run("native_x13_fit_automatic", a, **modules, first_year=1949, start_period=1, frequency=12, forecast=4)
+    variants = {
+        "forecasts_delta": p.arma_forecasts(obj, z, method="delta_profile_ml"),
+        "interpolation_delta": p.interpolation_information(obj, z, method="delta_profile_ml"),
+        "automatic_td": p.native_x13_fit_automatic(a, **modules, first_year=1949, start_period=1,
+            frequency=12, forecast=4, trading_days=True, td_clustering=8, easter=True),
+        "no_gaps": p.interpolation_information(p.arma_objective_setup(a, ma=[-.35])),
+        "no_forecasts": p.arma_forecasts(obj, z, forecast_horizon=0, backcast_horizon=0),
+        "legacy": p.arma_residuals(obj, z, reporting="legacy"),
+        "joint": p.regression_information(obj, z, method="joint_profile_ml"),
+        "residual_df": p.arma_residuals(obj, z, scale="residual_df"),
+        "info_df": p.arma_information(obj, z, method="conditional_residual_df"),
+        "henderson": p.x11_filter(a, "henderson", length=13, endpoints="musgrave", ic_ratio=3.5),
+        "seasonal_endpoint": p.x11_filter(a, "s3x3", endpoints="seasonal"),
+        "trend_relative": p.x11_trend_select(a, mode="pseudo_additive", backcasts=2, forecasts=4),
+    }
+    regressors = [dict(name=name, start=(1949, 1), values=[i % mod for i in range(1, len(a)+1)])
+                  for name, mod in (("mod_seven", 7), ("mod_five", 5))]
+    variants["regressors"] = p.regression_likelihood(x, regressors=regressors, ma=[-.35], variance=2,
+        estimation_start=(1950, 2), estimation_end=(1959, 9), **model)
+    q = [sum(a[i:i+3]) for i in range(15, len(a), 3)]
+    for preset in ("RSA0", "RSA1", "RSA2", "RSA3", "RSA4", "RSA5", "RSAfull"):
+        variants["seats_" + preset] = p.tramoseats_fit(q, template=preset, forecast=4,
+                                                       frequency=4, start_year=1950, start_month=2)
+    for preset in ("RSA0", "RSA1", "RSA2c"):
+        variants["x13_" + preset] = p.x13_estimated(q, template=preset, frequency=4, start_year=1950, start_month=2)
+    return results, variants
+
+
+# A bare field names the same output in both bindings. R=Python explicitly
+# maps different layouts. Each comparison consumes the complete vector/matrix.
+FIELDS = {
+    "capabilities": "fit tramo_seats_fit.templates estimated_x13_fit.templates=estimated_x13.templates automatic_fit.monthly_only=automatic.monthly_only",
+    "core_version": "version commit blas_integer_bits",
+    "prepare_inputs": "original missing transformed=@transformed log_jacobian=log_jacobian_terms",
+    "fixed_likelihood": "likelihood.adjusted_fixed=adjusted_fixed likelihood.adjusted_profiled=adjusted_profiled likelihood.profiled_variance=profiled_variance traces.predictions=predictions traces.innovations=innovations traces.finite_variances=finite_variances traces.diffuse_variances=diffuse_variances",
+    "regression_likelihood": "likelihood.adjusted_fixed=adjusted_fixed likelihood.adjusted_profiled=adjusted_profiled regression.coefficients=coefficients regression_kernel.whitened_residuals=whitened_residuals",
+    "arma_parameter_map": "initial_coordinates reflection_margin initial.ma=initial.1",
+    "arma_decode": "coefficients reflections failed_order",
+    "arma_identification": "rank free_parameters singular_values minimum_reflection_slack numerator_jacobian",
+    "arma_objective_setup": "period=frequency d seasonal_d mean rank_tolerance adjustment.log_jacobian=log_jacobian parameters.initial_coordinates=initial_coordinates prepared.inputs.transformed=@transformed",
+    "arma_objective": "status value adjusted_log_likelihood likelihood.profiled_variance likelihood.profiled_log_likelihood",
+    "arma_optimize": "coordinates working_coordinates gradient gradient_error difference_steps initial.value final.value iterations evaluations parameter_diagnostics.singular_values",
+    "arma_information": "coefficients residual_df covariance_multiplier covariance=information.covariance gradient=information.gradient hessian=information.hessian",
+    "regression_information": "coefficients covariance residual_df residual_variance effective_count",
+    "arma_residuals": "scale_variance=variance residual_df observed.unit_innovations observed.standardized_innovations complete.unit_residuals complete.scaled_residuals complete.interpolated",
+    "interpolation_information": "original points_transformed=points covariance known_regression_covariance regression_covariance standard_errors original_moments.means original_moments.covariance",
+    "arma_forecasts": "points_transformed.backcast=backcasts points_transformed.forecast=forecasts standard_errors.backcast=backcast_errors standard_errors.forecast=forecast_errors covariance original_moments.means original_moments.covariance",
+    "prediction_moments": "means medians standard_errors covariance",
+    "x11_filter_spec": "radius weights offsets",
+    "x11_musgrave_spec": "weights offsets",
+    "x11_seasonal_spec": "weights offsets",
+    "x11_filter": "values=@transformed missing weights offsets",
+    "x11_seasonal_process": "values phase_lengths",
+    "x11_trend_policy": "pilot_length comparison_ic_ratio selected_length endpoint_ic_ratio",
+    "x11_trend_select": "pilot_length selected_length pilot_count change_count raw_ic_ratio comparison_ic_ratio trend_mean_change irregular_mean_change",
+    "x11_seasonal_plan": "frequency base_filters requested_filters resolved_filters requires_msr",
+    "x11_msr_table": "global_msr phases.observations=observations phases.changes=changes phases.msr=ratios phases.seasonal_mean=seasonal.corrected_mean phases.irregular_mean=irregular.corrected_mean",
+    "x11_msr_policy": "ratio band selected_filter",
+    "x11_msr_pilot": "seasonal irregular",
+    "x11_msr_select": "frequency first_period selected_filter estimation_count calendar_count final_count pilot.seasonal pilot.irregular table.global_msr",
+    "x11_msr_resolve": "frequency base_filters resolved_filters msr_selection.table.global_msr",
+    "x11_seasonal_normalize": "values normalization",
+    "x11_initial_additive": "tables drop first_period",
+    "tramo_critical_value": ".",
+    "tramo_seasonality": "to_int qs friedman differenced",
+    "tramo_transform_decision": "log_ll level_ll log_correction choosing_log log_transform",
+    "tramo_prepare_model": "interpolated orders=@orders missing=@one_based_missing",
+    "tramo_differencing_decision": "tmean orders=@orders decision mean",
+    "monthly_adjusted_seasonality": "qs seasonal_f",
+    "native_residual_trading_days_tests": ".",
+    "seats_extract_wk": "status initial=@initial final=@final",
+    "seats_from_tramo": "status effective_backcast effective_forecast initial=@initial final=@final merged=@merged",
+    "native_tramo_preprocess": "model.phi model.theta model.bphi model.btheta likelihood residuals.tsres residuals.ser residuals.lb.value residuals.doornikhansen.value",
+    "native_tramoseats_fit": "initial=@initial final=@final merged=@merged finalSA finalTrend finalIrregular finalSeasonal series_forecast_stdev calendar_effect calendar_effect_forecast likelihood residuals.tsres residuals.lb.value diagnostics.td.ftest.sa",
+}
+X13 = "status finalSA finalTrend finalIrregular preadjustment.tables=preadjustment finals.tables=finals results.d10 results.d11 results.d12 results.d13 results.c17 selection.b.tables=selection.b.tables selection.c.tables=selection.c.tables selection.d.tables=selection.d.tables"
+for route in ("native_x13_fit", "native_x13_estimated_fit", "native_x13_fit_automatic"):
+    FIELDS[route] = X13
+    if route != "native_x13_fit":
+        FIELDS[route] += " series_forecast_stdev x11_mstats irregular_forecast residuals.tsres residuals.ser residuals.lb.value model.log_likelihood=log_likelihood model.aicc=aicc"
+
+
+def masked(data):
+    return [None if missing else value for value, missing in zip(data["values"], data["missing"], strict=True)]
+
+
+for key in ("initial_finite_covariance", "initial_diffuse_covariance", "final_finite_covariance",
+            "final_diffuse_covariance", "final_state", "finite_count", "diffuse_count", "observed_count",
+            "rank_before", "rank_after", "sum_squared_standardized"):
+    FIELDS["fixed_likelihood"] += f" kernel.{key}={key}"
+FIELDS["arma_optimize"] += " trace=@trace"
+for route in ("native_x13_estimated_fit", "native_x13_fit_automatic"):
+    FIELDS[route] += " model.coefficients=@x13_coefficients model.variables=@x13_variables"
+    for key in ("p", "d", "q", "bp", "bd", "bq", "effective_observations"):
+        FIELDS[route] += f" model.{key}={key}"
+for route in ("native_tramo_preprocess", "native_tramoseats_fit"):
+    FIELDS[route] += " model.outliers=@outliers model.orders=@model_orders model.calendar=@calendar"
+
+
+def pick(data, path):
+    if path == ".":
+        return data
+    if path == "@transformed":
+        return masked(data)
+    if path == "@orders":
+        return [data["orders"][key] for key in ("p", "d", "q", "bp", "bd", "bq")]
+    if path == "@one_based_missing":
+        return [v + 1 for v in data["missing"]]
+    if path == "@trace":
+        keys = ("iteration", "evaluations", "value", "gradient_norm", "gradient_error", "step_norm",
+                "function_change", "step_length", "gradient_bound")
+        return [[row[key] for key in keys] for row in data["trace"]]
+    if path == "@x13_coefficients":
+        return dict(zip(("ar", "ma", "sar", "sma"), data["coefficients"], strict=True))
+    if path == "@x13_variables":
+        rows = data["variables"]
+        columns = {k: [r[k] for r in rows] for k in ("name", "regeffect", "coefficient")}
+        columns.update(type_index=[r["type"] for r in rows], position=[r["position"] + 1 for r in rows],
+                       type=[("AO", "LS", "TC", "SO")[r["type"]] for r in rows], columns=[r["column"] for r in rows])
+        return columns
+    if path == "@outliers":
+        rows = [r for r in data["variables"] if "type" in r]
+        columns = {k: [r[k] for r in rows] for k in ("name", "type", "coefficient")}
+        return dict(columns, position=[r["position"] + 1 for r in rows])
+    if path == "@calendar":
+        cal = data["model"]["calendar"]
+        return dict(cal, coefficients=list(cal["coefficients"].values()))
+    if path == "@model_orders":
+        return pick(data["model"], "@orders")
+    if path.startswith("@"):
+        rows = data[path[1:]]
+        return {key: [row[key] for row in rows] for key in rows[0]}
+    while path:
+        if isinstance(data, dict) and path in data:
+            return data[path]
+        key, _, path = path.partition(".")
+        data = data[int(key)] if key.isdigit() else data[key]
+    return data
+
+
+def check(a, b, path):
+    if isinstance(b, dict) and "values" in b and "missing" in b and not isinstance(a, dict):
+        b = masked(b)
+    if isinstance(a, dict):
+        if not isinstance(b, dict) or not a.keys() <= b.keys() or any(b[k] != [] for k in b.keys() - a.keys()):
+            raise ValueError(f"{path} fields differ: {a.keys()} vs {list(b) if isinstance(b, dict) else type(b)}")
+        return sum(check(a[k], b[k], f"{path}.{k}") for k in a)
+    if isinstance(b, (tuple, list)) and not isinstance(a, list):
+        # jsonlite unboxes scalar R vectors, including length-one matrix rows.
+        a = [a]
+    if isinstance(a, list):
+        if not isinstance(b, (list, tuple)) or len(a) != len(b):
+            raise ValueError(f"{path} expected length {len(a)}, got {len(b) if hasattr(b, '__len__') else b}")
+        return sum(check(x, y, f"{path}[{i}]") for i, (x, y) in enumerate(zip(a, b)))
+    if a in (None, "NA", "NaN"):
+        equal = b is None or isinstance(b, float) and math.isnan(b)
+    elif isinstance(a, (int, float)) and isinstance(b, float):
+        equal = isinstance(b, (float, int)) and math.isclose(a, b, rel_tol=1e-10, abs_tol=1e-10)
+    else:
+        equal = a == b
+    if not equal:
+        raise ValueError(f"{path} R={a!r} Python={b!r}")
+    return 1
+
+
+def main():
+    with open(sys.argv[1]) as f:
+        data = json.load(f)
+    r = data["reference"]
+    py, variants = evaluate(data["series"], data["modules"])
+    if set(r) != set(py) or set(r) != set(FIELDS):
+        raise ValueError("The R exports, Python calls and comparison manifest must agree")
+    failures = []
+    extra = {
+        "forecasts_delta": FIELDS["arma_forecasts"] + " conditional_covariance",
+        "interpolation_delta": FIELDS["interpolation_information"] + " conditional_covariance",
+        "automatic_td": FIELDS["native_x13_fit_automatic"],
+        "no_gaps": "status original covariance",
+        "no_forecasts": "status covariance",
+        "legacy": "legacy.sum_squares legacy.scaled_residuals legacy.unit_residuals=legacy.residuals",
+        "regressors": FIELDS["regression_likelihood"] + " effects.fitted=fitted_effect effects.residual_series=residual_series regression_kernel.whitened_response=whitened_response",
+        "joint": "coefficients covariance conditional_ml_covariance cross_covariance joint_covariance",
+        "residual_df": FIELDS["arma_residuals"], "info_df": FIELDS["arma_information"],
+        "henderson": FIELDS["x11_filter"], "seasonal_endpoint": FIELDS["x11_filter"],
+        "trend_relative": FIELDS["x11_trend_select"],
+    }
+    for name in variants:
+        if name.startswith("x13_"):
+            extra[name] = FIELDS["native_x13_estimated_fit"]
+        if name.startswith("seats_"):
+            extra[name] = "initial=@initial final=@final merged=@merged finalSA finalTrend finalIrregular finalSeasonal series_forecast_stdev residuals.tsres residuals.lb.value"
+    assert data["variants"].keys() == variants.keys() == extra.keys()
+    r.update(data["variants"])
+    py.update(variants)
+    for op, fields in (FIELDS | extra).items():
+        n = 0
+        for field in fields.split():
+            left, _, right = field.partition("=")
+            try:
+                n += check(pick(r[op], left), pick(py[op], right or left), f"{op}.{left}")
+            except (ValueError, KeyError, TypeError) as exc:
+                failures.append(f"{op}.{field}: {exc}")
+        print(f"{op}: {n} matched values")
+    if failures:
+        sys.exit("\n".join(failures))
+
+
+if __name__ == "__main__":
+    main()

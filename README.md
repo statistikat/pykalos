@@ -1,7 +1,7 @@
 # pykalos
 
 Python bindings for the Kalos seasonal-adjustment engine. This version uses the same
-Kalos commit as rkalos 0.1.0.9051, `d41f8c93304712e78e24a1effa204fc5a9e3dbc7`.
+Kalos commit as rkalos 0.1.0.9052, `87ebc367f0ea5520e442c2839c1eeaf8eed9729a`.
 The wheel includes the native engine. R is only needed to regenerate R reference values.
 
 ## Public workflows

@@ -347,6 +347,7 @@ py::dict record(const X11DPass& pass) {
     tables["D8"] = record(pass.d8);
     tables["D9"] = record(pass.d9);
     tables["D9bis"] = record(pass.d9bis);
+    tables["D9_g_bis"] = tables["D9bis"];
     tables["D10"] = record(pass.d10);
     tables["D10bis"] = record(pass.d10bis);
     tables["D11"] = record(pass.d11);
