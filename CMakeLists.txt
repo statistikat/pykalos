@@ -11,8 +11,6 @@ find_package(pybind11 CONFIG REQUIRED)
 pybind11_add_module(_kalos bindings/module.cpp bindings/estimation.cpp bindings/preparation.cpp bindings/tramo.cpp bindings/seats.cpp bindings/x13_fixed.cpp)
 target_link_libraries(_kalos PRIVATE kalos::kalos)
 install(TARGETS _kalos LIBRARY DESTINATION pykalos RUNTIME DESTINATION pykalos)
-install(FILES vendor/kalos/vendor/slicot/UPSTREAM.md
-        DESTINATION pykalos/licenses RENAME SLICOT.md)
 if(PYKALOS_BUNDLE_OPENBLAS)
   target_compile_definitions(_kalos PRIVATE PYKALOS_BUNDLED_OPENBLAS=1)
   if(APPLE)

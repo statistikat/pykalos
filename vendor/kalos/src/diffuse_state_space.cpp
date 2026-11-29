@@ -12,6 +12,7 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
@@ -128,6 +129,19 @@ std::vector<double> observation_loading(const std::vector<double>& z, const Basi
         result[j] = checked(value);
     }
     return result;
+}
+
+// vbuf adoption (maintainer ruling 2026-11-29, arithmetic-contract probe
+// dossier tmp_opencode/m26-perf/ARITHMETIC-CONTRACT-PROBE-2026-11-29.md
+// option 1): same terms and order into a persistent caller buffer.
+void observation_loading_into(const std::vector<double>& z, const Basis& basis,
+                              std::vector<double>& out) {
+    out.assign(basis.columns, 0);
+    for (std::size_t j = 0; j < basis.columns; ++j) {
+        long double value = 0;
+        for (std::size_t i = 0; i < basis.rows; ++i) value += static_cast<long double>(z[i]) * basis(i, j);
+        out[j] = checked(value);
+    }
 }
 
 Basis propagate(const DenseMatrix& transition, const Basis& basis,
@@ -455,7 +469,10 @@ DiffuseLikelihood filter(const MaskedSeries& series, const DiffuseStateSpace& mo
     double d4_certificate_residual = 0;
     const std::size_t d4_r = m - initial_rank;
     std::vector<double> d4_observation;                        // stationary Z block (r)
-    std::unique_ptr<DenseMatrix> d4_transition, d4_noise;      // r-blocks, built at the switch
+    std::unique_ptr<DenseMatrix> d4_transition;
+    std::optional<detail::FiniteStatePrediction> full_prediction, reduced_prediction;
+    if (finite_factor) full_prediction.emplace(model.transition, model.noise_loading, interrupt);
+    std::vector<double> finite_loading;
     // Trim stages of the qualification dossier (tmp_opencode/item29-d4b/
     // D4B-TRIM-QUALIFICATION-2026-11-26.md, exactness cases E1/E3/E4):
     // d4_pz keeps the r-wide projected loading directly (case E4),
@@ -467,6 +484,19 @@ DiffuseLikelihood filter(const MaskedSeries& series, const DiffuseStateSpace& mo
     // state adds) are NOT shipped: the ring/frame/rank witnesses run at every
     // step and the state-add loop keeps its m-long form.
     std::vector<double> d4_pz, d4_state_scratch, d4_gain_r;
+    // vbuf adoption (ruling 2026-11-29, deviation from the probe tree,
+    // measured): the persistent diffuse-loading and full-path projected-
+    // loading buffers replace their per-step acquisitions (each is zeroed or
+    // reassigned in full every step, so buffer reuse carries no stale bits).
+    // The probe's persistent GAIN buffer is NOT shipped: the m = 2 k = 0
+    // shape regressed 30% under it (interleaved bisect lane,
+    // tmp_opencode/m27-vbuf/tables/lane-ab-bisect.txt — hoisting the gain
+    // defeats the noalias treatment of the per-step vector while the per-step
+    // acquisition it replaces is already invisible at the QR shapes, where
+    // the retained buffers carry the whole measured win: 0.852x with vs
+    // 0.854x without).
+    std::vector<double> vbuf_w;
+    std::vector<double> vbuf_pz_full;
     bool d4_block_state = false;
     // Item-30 option (ii) gate (structure-aware dense k = 0 steps; helper
     // comments above carry the scope note and the exactness argument). The
@@ -537,18 +567,20 @@ DiffuseLikelihood filter(const MaskedSeries& series, const DiffuseStateSpace& mo
             // terms omitted in place. pz is padded with exact zeros, keeping
             // the m-wide gain, state and gain-history sums in their original
             // term order (zeros appended at the certified positions).
-            auto projected = finite_factor->observation(d4_observation, model.observation_variance, interrupt);
-            // Case E4: the r-wide loading moves out directly; the gain
-            // division below reads it (case E3), so the m-wide zero
-            // padding and its copy — which only re-created exact +0
-            // entries at the certified positions — are not computed.
-            d4_pz = std::move(projected.pz);
-            finite_f = projected.variance;
+            // vbuf adoption (ruling 2026-11-29): write the r-wide loading
+            // directly into d4_pz. Case E4's exactness argument stands
+            // unchanged — the r-wide loading is what the gain division reads
+            // (case E3) and no m-wide zero padding is computed; the direct
+            // write additionally removes the r-wide move-out allocation.
+            finite_factor->observation_into(d4_observation, model.observation_variance,
+                                            finite_f, d4_pz, finite_loading, interrupt);
             ++d4_certified_steps;
         } else if (finite_factor) {
-            auto projected = finite_factor->observation(model.observation, model.observation_variance, interrupt);
-            pz = std::move(projected.pz);
-            finite_f = projected.variance;
+            // vbuf adoption (ruling 2026-11-29): write into the persistent
+            // full-path buffer and hand pz its (bit-equal) contents.
+            finite_factor->observation_into(model.observation, model.observation_variance,
+                                            finite_f, vbuf_pz_full, finite_loading, interrupt);
+            pz = vbuf_pz_full;
         } else if (k0_structural) {
             struct_observation(p, model.observation_variance, pz, finite_f);
         } else {
@@ -557,7 +589,8 @@ DiffuseLikelihood filter(const MaskedSeries& series, const DiffuseStateSpace& mo
         }
         finite_variances[t] = checked(finite_f);
         if (finite_variances[t] < 0) throw std::runtime_error("negative finite innovation variance: diffuse arithmetic is numerically unresolved");
-        auto w = observation_loading(model.observation, basis);
+        observation_loading_into(model.observation, basis, vbuf_w);  // vbuf adoption (ruling 2026-11-29)
+        auto& w = vbuf_w;
         double w_norm = norm(w);
         // An observed update makes Z B_post = 0 exactly. T=cI preserves this
         // identity through any number of missing periods. Only the exact
@@ -595,7 +628,7 @@ DiffuseLikelihood filter(const MaskedSeries& series, const DiffuseStateSpace& mo
                     for (std::size_t j = 0; j < basis.columns; ++j) total += static_cast<long double>(basis(i, j)) * (w[j] / w_norm);
                     gain[i] = checked(total / w_norm);
                 }
-                if (finite_factor) finite_factor->update(gain, model.observation, model.observation_variance, interrupt);
+                if (finite_factor) finite_factor->update_from_loading(gain, finite_loading, model.observation_variance, interrupt);
                 else p = joseph(p, gain, model.observation, model.observation_variance);
                 basis = remove_observed_direction(basis, w, model.observation, w_norm,
                                                     maximum_projection_residual, interrupt);
@@ -653,8 +686,8 @@ DiffuseLikelihood filter(const MaskedSeries& series, const DiffuseStateSpace& mo
                     // holds the same entries the per-step temporary did
                     // (same bit content, same call), no per-step allocation.
                     for (std::size_t i = 0; i < d4_r; ++i) d4_gain_r[i] = gain[i];
-                    finite_factor->update(d4_gain_r, d4_observation, model.observation_variance, interrupt);
-                } else if (finite_factor) finite_factor->update(gain, model.observation, model.observation_variance, interrupt);
+                    finite_factor->update_from_loading(d4_gain_r, finite_loading, model.observation_variance, interrupt);
+                } else if (finite_factor) finite_factor->update_from_loading(gain, finite_loading, model.observation_variance, interrupt);
                 else if (k0_structural) struct_joseph(p, gain, model.observation_variance, k0_scratch);
                 else p = joseph(p, gain, model.observation, model.observation_variance);
                 ++finite_count;
@@ -712,7 +745,7 @@ DiffuseLikelihood filter(const MaskedSeries& series, const DiffuseStateSpace& mo
                 state = product(model.transition, state);
             }
             if (d4_state == 2) {
-                finite_factor->predict(*d4_transition, *d4_noise, interrupt);
+                finite_factor->predict(*reduced_prediction, interrupt);
             } else if (d4_state == 1) {
                 // Pivot-exhaust step: this predict still runs full-m. The last
                 // unidentified diffuse coordinate leaves the state with the
@@ -720,7 +753,7 @@ DiffuseLikelihood filter(const MaskedSeries& series, const DiffuseStateSpace& mo
                 // rounding residual of a mathematically zero row; certify that
                 // block, then compress the stationary rows once. On rejection
                 // the full-m path continues (route 3).
-                finite_factor->predict(model.transition, model.noise_loading, interrupt);
+                finite_factor->predict(*full_prediction, interrupt);
                 double relative = 0;
                 const bool block = finite_factor->certify_history_block(d4_r, relative, interrupt);
                 if (relative > d4_certificate_residual) d4_certificate_residual = relative;
@@ -728,11 +761,12 @@ DiffuseLikelihood filter(const MaskedSeries& series, const DiffuseStateSpace& mo
                     d4_observation.assign(model.observation.begin(),
                                           model.observation.begin() + static_cast<std::ptrdiff_t>(d4_r));
                     d4_transition = std::make_unique<DenseMatrix>(d4_r, d4_r);
-                    d4_noise = std::make_unique<DenseMatrix>(d4_r, 1);
+                    DenseMatrix d4_noise(d4_r, 1);
                     for (std::size_t j = 0; j < d4_r; ++j) {
                         for (std::size_t i = 0; i < d4_r; ++i) (*d4_transition)(i, j) = model.transition(i, j);
-                        (*d4_noise)(j, 0) = model.noise_loading(j, 0);
+                        d4_noise(j, 0) = model.noise_loading(j, 0);
                     }
+                    reduced_prediction.emplace(*d4_transition, d4_noise, interrupt);
                     finite_factor->compress_to_stationary_block(d4_r, interrupt);
                     // Case E1 premise (fail-closed): the case-E1 state
                     // advance is used only under the canonical companion
@@ -757,7 +791,7 @@ DiffuseLikelihood filter(const MaskedSeries& series, const DiffuseStateSpace& mo
                     d4_state = 3;
                 }
             }
-            else if (finite_factor) finite_factor->predict(model.transition, model.noise_loading, interrupt);
+            else if (finite_factor) finite_factor->predict(*full_prediction, interrupt);
             else if (k0_structural) struct_predict_add(p, model.transition, process, k0_scratch);
             else {
                 p = sandwich(model.transition, p);

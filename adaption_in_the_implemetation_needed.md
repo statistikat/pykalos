@@ -19,13 +19,7 @@ log-likelihood and jacobian budgets were measured and stay. Suite state: **132 p
 
 ## Remaining items (2026-11-27)
 
-1. **Hosted wheel matrix (the main open item):** every cibuildwheel image now needs a
-   Fortran compiler for the vendored SLICOT closure; macOS wheels must bundle/locate
-   libgfortran at build time (no direct wheel dependency — the closure compiles to zero
-   `_gfortran` references — but `gfortran` must exist, and the pinned provider carries
-   libgfortran transitively); a Windows wheel built without a Fortran toolchain runs the
-   qualified QR-everywhere state (`KALOS_WITH_SLICOT=OFF`), which the upstream ledger
-   documents as the qualified OFF configuration rather than a defect.
+1. **Hosted wheel matrix**: verify the QR solver on each supported platform. Portable wheels still need the Fortran runtime used by the bundled OpenBLAS provider.
 2. **Wheel publication** (PyPI index and any additional ABI/platform targets) is a
    maintainer action; local Linux wheels are certified.
 3. No open functional items: the M12 re-pin inventory is empty and the standing re-pin

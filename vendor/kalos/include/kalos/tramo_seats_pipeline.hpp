@@ -15,6 +15,17 @@ std::vector<seats_component_series> merge_tramo_seats_components(
 struct tramo_seats_pipeline_result {
     seats_extract_wk_result extraction;
     std::vector<seats_component_series> finals;
+    // The effective-horizon echo pair (2026-11-29): the backcast and
+    // forecast month counts the SEATS kernel actually ran, mirroring the
+    // X-13 effective_backcast/effective_forecast echo mechanism (the
+    // X13FitResult.backcast/forecast provenance fields the automatic
+    // driver sets from its normalized request horizons). The entry-point
+    // counts follow the SEATS sign convention (a negative count is |h|
+    // annual frequencies); the echo carries the converted month counts.
+    // The values are the kernel's own (seats_extract_wk_result) and are
+    // 0/0 whenever no extraction ran: the echo states what ran, never
+    // what was requested.
+    int effective_backcast = 0, effective_forecast = 0;
 };
 
 // Runs the bridge, the WK kernel, and the deterministic-effects merge for
@@ -47,6 +58,8 @@ tramo_seats_automatic_result run_tramo_seats_rsa1(const std::vector<double>& ser
 // Monthly raw RSA3 for the identification/restart envelope of estimate_tramo_tr3.
 tramo_seats_automatic_result run_tramo_seats_rsa3(const std::vector<double>& series,
     int start_year, int start_month, int backcast_count = 0, int forecast_count = -2);
+tramo_seats_automatic_result run_tramo_seats_rsa3_at_frequency(const std::vector<double>& series,
+    int start_year, int start_month, int backcast_count, int forecast_count, int period);
 
 // Monthly stock RSAfull with automatic TRAMO calendar selection.
 tramo_seats_automatic_result run_tramo_seats_rsafull(const std::vector<double>& series,
