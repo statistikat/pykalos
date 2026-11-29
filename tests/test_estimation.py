@@ -1,7 +1,6 @@
 """JVM qualification of the four explicit fixed-order estimation policies."""
 import csv
 import os
-import platform
 from pathlib import Path
 import unittest
 
@@ -178,13 +177,13 @@ class EstimationControl(unittest.TestCase):
                 case, request_file = fields[0], fields[1]
                 pins = [[float(v) for v in fields[5:8]], [float(v) for v in fields[8:11]]]
                 evaluations, status = int(fields[11]), fields[12]
-                # The bundled provider and Homebrew differ by a final probe
-                # on the two complete-data macOS arm64 replays.
+                # Qualified OpenBLAS builds differ by a final probe on the
+                # two complete-data replays.
                 allowed_evaluations = (evaluations,)
-                if platform.system() == "Darwin" and platform.machine() == "arm64" and case in (
+                if case in (
                     "12-mixed_factors-complete-log", "12-mixed_factors-complete-none"
                 ):
-                    allowed_evaluations = (15, 16)
+                    allowed_evaluations = (evaluations, evaluations + 1)
                 replay, jacobian = read_req(folder / request_file)
                 self.assertLess(abs(float(fields[2]) - jacobian), 1e-9, case)
                 bfgs = pykalos.estimate_sarima_fixed(**replay)
