@@ -41,15 +41,10 @@ std::array<double, 4> tukey_degrees_of_freedom(std::size_t n, int window) {
     if (window == 79) return {6.35251, 19.6308, 2.29316, 6.55412};
     // Monthly long-window calibration of the two interior and the two
     // Nyquist F-test degrees of freedom, as functions of sample length.
-    constexpr double monthly[4][3] = {
+    constexpr double coefficients[4][3] = {
         {0.54630, 2.93030, 2.2042}, {1.1329, 7.6924, 10.8795},
         {-0.3492, 1.533, 2.7696}, {0.9829, 3.8217, 6.9345}
     };
-    constexpr double quarterly[4][3] = {
-        {1.3779, 7.262, 0.3725}, {3.1495, 18.0654, 3.5564},
-        {0.2504, 3.6616, 0.7929}, {0.504, 9.7201, 3.0605}
-    };
-    const auto& coefficients = window == 44 ? quarterly : monthly;
     std::array<double, 4> df{};
     for (std::size_t k = 0; k < df.size(); ++k) {
         const auto& c = coefficients[k];
@@ -60,11 +55,11 @@ std::array<double, 4> tukey_degrees_of_freedom(std::size_t n, int window) {
 
 } // namespace
 
-static std::vector<PeakTukey> tukey_peaks(const std::vector<double>& values, int period) {
+std::vector<PeakTukey> tramo_monthly_tukey_peaks(const std::vector<double>& values) {
     if (!std::all_of(values.begin(), values.end(), [](double x) { return std::isfinite(x); }))
         throw std::invalid_argument("monthly Tukey spectrum requires finite data");
-    if (values.size() < (period == 4 ? 45u : 80u)) return {};
-    const int window = period == 4 ? 44 : values.size() >= 120 ? 112 : 79;
+    if (values.size() < 80) return {};
+    const int window = values.size() >= 120 ? 112 : 79;
     const auto covariance = tapered_autocovariances(values, window);
     const auto density = [&](int index) {
         const double omega = index * (2.0 * pi) / window;
@@ -80,8 +75,8 @@ static std::vector<PeakTukey> tukey_peaks(const std::vector<double>& values, int
         if (probability > 0.9) return PeakTukey::t;
         return PeakTukey::none;
     };
-    const std::vector<int> frequencies = window == 44 ? std::vector<int>{11} : window == 112 ? std::vector<int>{9, 19, 28, 37, 47}
-                                                        : std::vector<int>{7, 13, 20, 26, 33};
+    const std::array<int, 5> frequencies = window == 112 ? std::array<int, 5>{9, 19, 28, 37, 47}
+                                                        : std::array<int, 5>{7, 13, 20, 26, 33};
     std::vector<PeakTukey> peaks;
     for (int f : frequencies) {
         const double ratio = 2.0 * density(f) / (density(f + 1) + density(f - 1));
@@ -93,10 +88,10 @@ static std::vector<PeakTukey> tukey_peaks(const std::vector<double>& values, int
     return peaks;
 }
 
-static std::vector<PeakAr> ar_peaks(const std::vector<double>& values, int period) {
+std::vector<PeakAr> tramo_monthly_ar_peaks(const std::vector<double>& values) {
     if (!std::all_of(values.begin(), values.end(), [](double x) { return std::isfinite(x); }))
         throw std::invalid_argument("monthly AR spectrum requires finite data");
-    const int lags = 30 * period / 12;
+    constexpr int lags = 30; // monthly AutoRegressiveSpectrumTest default
     if (values.size() < 2 * lags) return {};
     const std::size_t n = values.size();
     const double mean = std::accumulate(values.begin(), values.end(), 0.0) / n;
@@ -114,16 +109,10 @@ static std::vector<PeakAr> ar_peaks(const std::vector<double>& values, int perio
     constexpr double step = pi / intervals;
     std::array<double, intervals + 1> frequency;
     for (int i = 0; i <= intervals; ++i) frequency[i] = step * i;
-    const double month = 365.25 / period;
+    const double month = 365.25 / 12;
     const double trading_day = (2.0 * pi / 7) * (month - 7.0 * std::floor(month / 7));
-    const auto place_frequency = [&](double f) {
-        const int offset = static_cast<int>(f / step + 0.5);
-        for (int i = -1; i <= 1; ++i) frequency[offset + i] = f + i * step;
-    };
-    place_frequency(trading_day);
-    if (period == 4) {
-        for (double f : {1.292, 1.85, 2.128}) place_frequency(f);
-    }
+    const int offset = static_cast<int>(trading_day / step + 0.5);
+    for (int i = -1; i <= 1; ++i) frequency[offset + i] = trading_day + i * step;
     std::array<double, intervals + 1> spectrum;
     for (int i = 0; i <= intervals; ++i) {
         double real = 1.0, imaginary = 0.0;
@@ -139,7 +128,7 @@ static std::vector<PeakAr> ar_peaks(const std::vector<double>& values, int perio
     std::sort(ordered.begin(), ordered.end());
     const double median = ordered[intervals / 2], range = ordered.back() - ordered.front();
     std::vector<PeakAr> peaks;
-    for (int i = 120 / period; i <= intervals; i += 120 / period) {
+    for (int i = 10; i <= intervals; i += 10) {
         const double height = spectrum[i];
         PeakAr peak = PeakAr::none;
         if (height > median) {
@@ -162,23 +151,15 @@ static std::vector<PeakAr> ar_peaks(const std::vector<double>& values, int perio
     return peaks;
 }
 
-std::vector<PeakAr> tramo_monthly_ar_peaks(const std::vector<double>& values) {
-    return ar_peaks(values, 12);
-}
-
-std::vector<PeakTukey> tramo_monthly_tukey_peaks(const std::vector<double>& values) {
-    return tukey_peaks(values, 12);
-}
-
-BatteryTests tramo_monthly_seasonal_tests(const std::vector<double>& values, TramoSeasonalTestInput input, int period) {
+BatteryTests tramo_monthly_seasonal_tests(const std::vector<double>& values, TramoSeasonalTestInput input) {
     TramoSeasonalityStatistics stats;
     std::vector<double> differenced;
     if (input == TramoSeasonalTestInput::linearized) {
-        auto report = tramo_seasonality(values, period);
+        auto report = tramo_seasonality(values);
         stats = {report.qs, report.friedman};
         differenced = std::move(report.differenced);
     } else {
-        stats = tramo_seasonality_statistics(values, period);
+        stats = tramo_seasonality_statistics(values);
     }
     const auto& sequence = input == TramoSeasonalTestInput::linearized ? differenced : values;
     BatteryTests panel;
@@ -187,8 +168,8 @@ BatteryTests tramo_monthly_seasonal_tests(const std::vector<double>& values, Tra
     panel.np_v = stats.friedman.value;
     panel.np_p = stats.friedman.p_value;
     panel.differenced_length = static_cast<int>(sequence.size());
-    const auto ar = ar_peaks(sequence, period);
-    const auto tukey = tukey_peaks(sequence, period);
+    const auto ar = tramo_monthly_ar_peaks(sequence);
+    const auto tukey = tramo_monthly_tukey_peaks(sequence);
     panel.ar_null = ar.empty();
     panel.tukey_null = tukey.empty();
     if (!panel.ar_null && !panel.tukey_null) {

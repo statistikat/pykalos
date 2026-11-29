@@ -172,7 +172,7 @@ std::optional<OutlierScanSelection> run_scan(const TramoFitSpec& spec, const tra
     std::vector<DetectedOutlier> variables;
     for (const auto& selected : scan.outliers) {
         const auto type = factories.at(selected[1]);
-        names.push_back(monthly_outlier_name(type, (selected[0] + built.domain_position) * (12 / built.annual_frequency), built.domain_year, 1));
+        names.push_back(monthly_outlier_name(type, selected[0], built.domain_year, built.domain_position + 1));
         variables.push_back({type, selected[0], names.back()});
     }
     // ModelDescription.sortVariables stably orders automatic outliers by date
@@ -283,7 +283,6 @@ FittedOutlierEffects fit_estimation(const TramoFitSpec& spec, const std::vector<
                                    EstimationEntry& entry, int pass) {
     TramoFinalEstimatorRunRequest options;
     const auto& o = entry.orders;
-    options.period = spec.annual_frequency;
     options.orders = {o.p, o.d, o.q, o.bp, o.bd, o.bq};
     options.mean = entry.mean;
     options.eps = spec.precision;
@@ -742,13 +741,12 @@ const char* module_name(TramoKernelSeamKind kind) {
 }
 
 TramoFitSpec prepare_monthly_template(const std::vector<double>& series, int start_year, int start_month,
-                                      const char* name, TramoFitResult& result, int period = 12) {
+                                      const char* name, TramoFitResult& result) {
     const auto& preset = *tramo_template(name);
     require(series.size() >= 24 && series.size() <= static_cast<std::size_t>(std::numeric_limits<int>::max()) &&
             std::all_of(series.begin(), series.end(), [](double v) { return std::isfinite(v); }),
             std::string(name) + " requires a complete monthly series spanning at least two years");
     tramo_build_request build;
-    build.annual_frequency = period;
     build.values = series;
     build.start_year = start_year;
     build.start_month = start_month;
@@ -765,11 +763,10 @@ TramoFitSpec prepare_monthly_template(const std::vector<double>& series, int sta
     spec.ls = preset.outliers_ls;
     spec.tc = preset.outliers_tc;
     spec.so = preset.outliers_so;
-    spec.annual_frequency = period;
-    spec.delta_tc = transitory_change_rate(period, preset.delta_tc);
+    spec.delta_tc = preset.delta_tc;
     TramoTransformDecisionRequest transform{};
     transform.values = series;
-    transform.period = period;
+    transform.period = 12;
     transform.mean = result.builder.mean;
     transform.detect_seasonality = preset.using_auto_model;
     transform.log_preference = detail::fdlibm_log(0.95);
@@ -779,7 +776,7 @@ TramoFitSpec prepare_monthly_template(const std::vector<double>& series, int sta
 }
 
 BatteryState controller_state(const FittedOutlierEffects& model, const std::vector<double>& y,
-                              int year, int month, int period) {
+                              int year, int month) {
     const auto& o = model.orders;
     BatteryState state;
     state.p = o.p; state.d = o.d; state.q = o.q;
@@ -793,7 +790,7 @@ BatteryState controller_state(const FittedOutlierEffects& model, const std::vect
     if (o.bp) state.bphi1 = model.parameters.at(o.p);
     if (o.bq) state.btheta1 = model.parameters.at(o.p + o.bp + o.q);
     state.resid = model.fit.cl_residuals;
-    auto panel = tramo_model_comparison_panel(model_statistics_input(model, period, y.size()));
+    auto panel = tramo_model_comparison_panel(model_statistics_input(model, 12, y.size()));
     require(panel.has_value(), "controller model statistics unavailable");
     state.mstat = *panel;
     auto columns = model.calendar_columns;
@@ -807,9 +804,9 @@ BatteryState controller_state(const FittedOutlierEffects& model, const std::vect
         // and subtracts the fitted regressors in model order.
         for (std::size_t i = 0; i < y.size(); ++i) linearized[i] += -var.coefficient * var.column[i];
     }
-    state.ctlst = tramo_monthly_seasonal_tests(linearized, TramoSeasonalTestInput::linearized, period);
-    state.resl = tramo_monthly_seasonal_tests(state.resid, TramoSeasonalTestInput::residuals, period);
-    state.ftest = tramo_seasonal_f_test(y, year, month, o, columns, period);
+    state.ctlst = tramo_monthly_seasonal_tests(linearized, TramoSeasonalTestInput::linearized);
+    state.resl = tramo_monthly_seasonal_tests(state.resid, TramoSeasonalTestInput::residuals);
+    state.ftest = tramo_seasonal_f_test(y, year, month, o, columns);
     return state;
 }
 
@@ -916,39 +913,25 @@ TramoFitResult estimate_tramo_tr1(const std::vector<double>& series, int start_y
 }
 
 namespace {
-TramoFitResult fit_automatic_template(const std::vector<double>& series, int start_year, int start_month, const std::string& name, int period = 12) {
-    const bool full = name == "TRfull";
+TramoFitResult fit_automatic_monthly(const std::vector<double>& series, int start_year, int start_month, bool full) {
     TramoFitResult result;
-    const auto spec = prepare_monthly_template(series, start_year, start_month, name.c_str(), result, period);
+    const auto spec = prepare_monthly_template(series, start_year, start_month, full ? "TRfull" : "TR3", result);
     const auto& built = result.builder;
     const auto& transform = result.transformation;
-    const auto y = differenced_response(series, transform.log_transform, period, 0, 0);
+    const auto y = differenced_response(series, transform.log_transform, 12, 0, 0);
     EstimationEntry initial;
     if (full) initial = first_full_entry(series, start_year, start_month, result);
-    else if (name == "TR2" || name == "TR4" || name == "TR5") {
-        const bool seasonal = !spec.using_auto_model || transform.seasonal;
-        const auto td = name == "TR5" ? TramoTradingDays::TradingDays : TramoTradingDays::WorkingDays;
-        const auto selected = tramo_test_initial_calendar(y, start_year, start_month, td, seasonal,
-            tramo_ami_check_mu(spec.using_auto_model, spec.mean_is_test), built.mean);
-        initial = {{0, 1, 1, 0, seasonal, seasonal}, selected.mean, {}, selected.selection,
-            tramo_stock_calendar_columns(selected.selection, {start_year, start_month, 12, built.estimation_length})};
-    } else {
+    else {
         const TramoOrders orders{0, 1, 1, 0, transform.seasonal ? 1 : 0, transform.seasonal ? 1 : 0};
         initial = {orders, initial_mean_test(spec, y, orders, built.mean).mean, {}};
     }
     auto reference = fit_reference(spec, built, transform.log_transform, y, std::move(initial));
-    require(reference.has_value(), name + " initial reference estimation unavailable");
-    if (!spec.using_auto_model) {
-        assemble_fitted_result(result, project_fitted_record(*reference, series, transform.log_transform, period), spec.delta_tc);
-        result.initial_regression_checked = true;
-        result.final_model_computed = true;
-        return result;
-    }
+    require(reference.has_value(), full ? "TRfull initial reference estimation unavailable" : "TR3 initial reference estimation unavailable");
     auto round = initial_automatic_round(spec, built.estimation_length);
     auto fit = *reference;
     while (true) {
         auto candidate = fit_automatic_candidate(spec, built, transform.log_transform, transform.seasonal, fit, round);
-        require(candidate.has_value(), name + " automatic candidate unavailable");
+        require(candidate.has_value(), full ? "TRfull automatic candidate unavailable" : "TR3 automatic candidate unavailable");
         if (round.pass > 3) {
             fit = std::move(candidate->effects);
             break;
@@ -981,7 +964,7 @@ TramoFitResult fit_automatic_template(const std::vector<double>& series, int sta
     const auto estimate = [&](const TramoOrders& orders, bool mean) -> std::optional<BatteryState> {
         trials.push_back(estimate_controller_model(orders, mean, fit.calendar.selection));
         if (!trials.back()) return std::nullopt;
-        return controller_state(*trials.back(), y, start_year, start_month, period);
+        return controller_state(*trials.back(), y, start_year, start_month);
     };
     bool seasonal = transform.seasonal;
     int score = transform.seasonality.to_int;
@@ -1008,9 +991,9 @@ TramoFitResult fit_automatic_template(const std::vector<double>& series, int sta
             fit = fit_estimation(spec, y, next, 4);
             require(fit.fit.returned && fit.fit.cl_state != 0, "TR3 fourth-pass estimation failed");
         }
-        const auto entry = controller_state(fit, y, start_year, start_month, period);
+        const auto entry = controller_state(fit, y, start_year, start_month);
         trials.clear();
-        const auto controllers = tramo_monthly_controllers(entry, seasonal, score, estimate, restart, period);
+        const auto controllers = tramo_monthly_controllers(entry, seasonal, score, estimate, restart);
         if (controllers.selected_candidate >= 0) fit = std::move(trials.at(controllers.selected_candidate).value());
         if (!controllers.restart) break;
         seasonal = controllers.seasonal;
@@ -1036,7 +1019,7 @@ TramoFitResult fit_automatic_template(const std::vector<double>& series, int sta
             }
         }
     }
-    const auto record = project_fitted_record(fit, series, transform.log_transform, period);
+    const auto record = project_fitted_record(fit, series, transform.log_transform, 12);
     assemble_fitted_result(result, record, spec.delta_tc);
     result.initial_regression_checked = true;
     result.reference_model_computed = true;
@@ -1047,22 +1030,12 @@ TramoFitResult fit_automatic_template(const std::vector<double>& series, int sta
 
 } // namespace
 
-TramoFitResult estimate_tramo_tested_calendar(const std::vector<double>& series, int start_year, int start_month,
-        const std::string& name) {
-    require(name == "TR2" || name == "TR4" || name == "TR5", "unknown tested-calendar template");
-    return fit_automatic_template(series, start_year, start_month, name);
-}
-
 TramoFitResult estimate_tramo_tr3(const std::vector<double>& series, int start_year, int start_month) {
-    return estimate_tramo_tr3_at_frequency(series, start_year, start_month, 12);
-}
-
-TramoFitResult estimate_tramo_tr3_at_frequency(const std::vector<double>& series, int start_year, int start_month, int period) {
-    return fit_automatic_template(series, start_year, start_month, "TR3", period);
+    return fit_automatic_monthly(series, start_year, start_month, false);
 }
 
 TramoFitResult estimate_tramo_trfull(const std::vector<double>& series, int start_year, int start_month) {
-    return fit_automatic_template(series, start_year, start_month, "TRfull");
+    return fit_automatic_monthly(series, start_year, start_month, true);
 }
 
 TramoFitResult tramo_fit(const TramoFitRequest& request) {

@@ -45,7 +45,6 @@
 #include "kalos/calendar_generation.hpp"
 
 #include "kalos/detail/ssq_deviances.hpp"
-#include "kalos/arma_optimizer.hpp"
 #include "kalos/final_information.hpp"
 #include "kalos/linear_algebra.hpp"
 
@@ -79,7 +78,7 @@ constexpr double kImWindow = 0.05;      // searchur |im| window
 constexpr double kMaSingular = 1e-3;    // checkMA |MA(1)| rejection bound
 constexpr int kMaxRounds = 5;           // the round < 5 loop bound
 constexpr int kMaxCascadeRounds = 5;    // FinalEstimator.estimate's loop
-
+constexpr int kAnnualFrequency = 12;
 constexpr double kFeps = 1e-4;  // RegSarimaComputer DEF_INTERNAL_EPS
 
 // ---------------------------------------------------------------------------
@@ -287,7 +286,7 @@ class AutomaticPipeline {
   int round() const { return round_; }
 
   void run(bool fixed_structure, bool calendar) {
-    transitory_rate_ = transitory_change_rate(request_.frequency,
+    transitory_rate_ = transitory_change_rate(kAnnualFrequency,
                                              request_.tcrate);
     y_ = request_.input;  // the level domain; log below if chosen
 
@@ -461,7 +460,6 @@ class AutomaticPipeline {
 
   std::optional<X13Rsa2cCalendar> calendar_;
   std::vector<std::vector<double>> calendar_columns_;
-  detail::ExactArmaProfileCache outlier_likelihoods_;
   double calendar_adjustment_ = 0, unadjusted_jacobian_ = 0;
 
   // ---- the CEDM ATD machine (21-I stage 1) -----------------------------------
@@ -491,7 +489,7 @@ class AutomaticPipeline {
     return static_cast<day_clustering>(request_.td_clustering);
   }
   calendar_domain td_domain() const {
-    return {request_.first_year, request_.first_period, request_.frequency,
+    return {request_.first_year, request_.first_period, kAnnualFrequency,
             static_cast<int>(request_.input.size())};
   }
   // The LoP variable is live when the td spec carries LeapYear; the fork
@@ -514,7 +512,7 @@ class AutomaticPipeline {
 
   void fill_calendar_design() {
     calendar_columns_ = x13_rsa2c_calendar_columns(*calendar_, model_.desc.log,
-        {request_.first_year, request_.first_period, request_.frequency, static_cast<int>(y_.size())});
+        {request_.first_year, request_.first_period, 12, static_cast<int>(y_.size())});
   }
 
   std::vector<std::string> calendar_names() const {
@@ -547,7 +545,7 @@ class AutomaticPipeline {
 
   void ensure_domain() {
     yd_filter_ = detail::pinned_differencing_polynomial(
-        request_.frequency, model_.desc.d, model_.desc.bd);
+        kAnnualFrequency, model_.desc.d, model_.desc.bd);
     yd_ = (model_.desc.d == 0 && model_.desc.bd == 0)
               ? y_
               : detail::pinned_backfilter_apply(yd_filter_, y_);
@@ -562,7 +560,7 @@ class AutomaticPipeline {
 
   std::vector<double> outlier_column(const OutlierVariable& variable) const {
     std::vector<double> column(y_.size(), 0.);
-    fill_outlier_column(variable.type, variable.position, request_.frequency,
+    fill_outlier_column(variable.type, variable.position, kAnnualFrequency,
                         transitory_rate_, column);
     return column;
   }
@@ -641,7 +639,7 @@ class AutomaticPipeline {
     for (auto& block : out.blocks) {
       block.fixed.assign(block.initial.size(), 0);
     }
-    out.period = request_.frequency;
+    out.period = kAnnualFrequency;
     out.d = 0;
     out.seasonal_d = 0;
     out.spec_d = model_.desc.d;
@@ -687,7 +685,7 @@ class AutomaticPipeline {
     for (auto& block : out.blocks) {
       block.fixed.assign(block.initial.size(), 0);
     }
-    out.period = request_.frequency;
+    out.period = kAnnualFrequency;
     out.d = model_.desc.d;
     out.seasonal_d = model_.desc.bd;
     out.control.eps = eps;
@@ -698,10 +696,6 @@ class AutomaticPipeline {
     out.control.fast_derivatives = fast_derivatives;
     out.control.starting_point = start;
     out.control.solver = EstimationSolver::Bfgs;
-    // Calendar fits are sensitive to small likelihood differences in the
-    // outlier search. Use the stationary profile for the calendar-free route.
-    out.use_stationary_profile = !request_.automatic_trading_days &&
-        !request_.use_easter_detection && calendar_columns_.empty();
     return out;
   }
 
@@ -769,7 +763,7 @@ class AutomaticPipeline {
     return sarima_regression_likelihood(
         make_differenced_series(), build_design(), estimation.coefficients[0],
         estimation.coefficients[1], estimation.coefficients[2],
-        estimation.coefficients[3], request_.frequency, 0, 0);
+        estimation.coefficients[3], kAnnualFrequency, 0, 0);
   }
 
   // The concentrated-likelihood statistics view (RegressionTestStatistics)
@@ -823,7 +817,7 @@ class AutomaticPipeline {
     for (auto& block : branch.blocks) {
       block.fixed.assign(block.initial.size(), 0);
     }
-    branch.period = request_.frequency;
+    branch.period = kAnnualFrequency;
     branch.d = 1;
     branch.seasonal_d = 1;
     branch.control.eps = request_.precision;  // readTransformation 1e-7
@@ -833,7 +827,7 @@ class AutomaticPipeline {
     branch.control.corrected_degrees_of_freedom = true;
     branch.control.fast_derivatives = true;
     branch.control.starting_point = EstimationStartingPoint::Multiple;
-    branch.control.solver = EstimationSolver::PinnedLevenbergMarquardt;
+    branch.control.solver = EstimationSolver::Bfgs;
 
     TransformationDecisionRequest decision_request;
     decision_request.branch = std::move(branch);
@@ -940,7 +934,7 @@ class AutomaticPipeline {
       RegressionLikelihood likelihood = sarima_regression_likelihood(
           make_differenced_series(), trial_design, fit.coefficients[0],
           fit.coefficients[1], fit.coefficients[2], fit.coefficients[3],
-          request_.frequency, 0, 0);
+          kAnnualFrequency, 0, 0);
       if (likelihood.status != "available") {
         throw std::runtime_error("mean-added trial likelihood unavailable: " +
                                  likelihood.status);
@@ -991,8 +985,6 @@ class AutomaticPipeline {
     scoring.base = raw_request(request_.precision,
                                EstimationStartingPoint::Multiple, true,
                                &base_design);
-    if (!scoring.base.use_stationary_profile)
-      scoring.base.exact_profile_cache = &outlier_likelihoods_;
     // The pinned ODM chain estimates first when the model holds no
     // estimation (mod.estimate before the detector reads estimation.getArima()),
     // so the whitening parameters are the RETAINED estimation - never the
@@ -1033,8 +1025,8 @@ class AutomaticPipeline {
         variable.position = decision.position;
         variable.effect = outlier_effect(decision.type);
         variable.name =
-            monthly_outlier_name(decision.type, (decision.position + request_.first_period - 1) * (12 / request_.frequency),
-                         request_.first_year, 1);
+            monthly_outlier_name(decision.type, decision.position,
+                         request_.first_year, request_.first_period);
         model_.desc.variables.push_back(std::move(variable));
       }
       clear_estimation();
@@ -1158,9 +1150,9 @@ class AutomaticPipeline {
     controller.theta = estimation.coefficients[1];
     controller.bphi = estimation.coefficients[2];
     controller.btheta = estimation.coefficients[3];
-    controller.period = request_.frequency;
+    controller.period = kAnnualFrequency;
     controller.effective_observations = static_cast<int>(yd_.size());
-    controller.annual_frequency = request_.frequency;
+    controller.annual_frequency = kAnnualFrequency;
     controller.free_parameters = arma_dim_of(estimation.coefficients);
     controller.lb_limit = request_.ljung_box_limit;
     return model_controller_accept(controller);
@@ -1242,10 +1234,10 @@ class AutomaticPipeline {
     const RegressionLikelihood landing = sarima_regression_likelihood(
         make_differenced_series(), request.design,
         arm.fit.coefficients[0], arm.fit.coefficients[1],
-        arm.fit.coefficients[2], arm.fit.coefficients[3], request_.frequency,
+        arm.fit.coefficients[2], arm.fit.coefficients[3], kAnnualFrequency,
         0, 0);
     arm.ssq = landing.sum_squared_standardized;
-    const int skip = model_.desc.d + model_.desc.bd * request_.frequency;
+    const int skip = model_.desc.d + model_.desc.bd * kAnnualFrequency;
     arm.effective = static_cast<double>(static_cast<int>(y_.size()) - skip);
     arm.parameters = static_cast<double>(
         arma_dim_of(arm.fit.coefficients) +
@@ -1343,10 +1335,10 @@ class AutomaticPipeline {
     const RegressionLikelihood landing = sarima_regression_likelihood(
         make_differenced_series(), request.design,
         arm.fit.coefficients[0], arm.fit.coefficients[1],
-        arm.fit.coefficients[2], arm.fit.coefficients[3], request_.frequency,
+        arm.fit.coefficients[2], arm.fit.coefficients[3], kAnnualFrequency,
         0, 0);
     arm.ssq = landing.sum_squared_standardized;
-    const int skip = model_.desc.d + model_.desc.bd * request_.frequency;
+    const int skip = model_.desc.d + model_.desc.bd * kAnnualFrequency;
     arm.effective = static_cast<double>(static_cast<int>(y_.size()) - skip);
     arm.parameters = static_cast<double>(
         arma_dim_of(arm.fit.coefficients) +
@@ -1584,7 +1576,7 @@ class AutomaticPipeline {
     if (spec.bp > 0 && spec.bd < 1) {
       const auto result = searchur(mirror_ascending(
           jvm_seasonal_ar_ascending(estimation.coefficients[2],
-                                    request_.frequency)));
+                                    kAnnualFrequency)));
       record.seasonal_count = result.count;
       record.seasonal_margin = result.margin;
       if (result.count != 0) {
@@ -1839,12 +1831,12 @@ class AutomaticPipeline {
 
   void last_solution() {
     Description& spec = model_.desc;
-    spec.p = request_.frequency == 2 ? 1 : (request_.frequency == 3 ? 2 : 3);
-    if (spec.bd > 0 || request_.frequency == 1) {
+    spec.p = kAnnualFrequency == 2 ? 1 : (kAnnualFrequency == 3 ? 2 : 3);
+    if (spec.bd > 0 || kAnnualFrequency == 1) {
       spec.bp = 0;  // the pinned bytecode condition
     }
     spec.q = request_.mixed ? 1 : 0;
-    if (request_.frequency > 1) {
+    if (kAnnualFrequency > 1) {
       spec.bq = 1;
     }
     stage_ = "estimation";
@@ -1906,7 +1898,7 @@ class AutomaticPipeline {
         refinement.bq = model_.desc.bq;
         refinement.d = model_.desc.d;
         refinement.seasonal_d = model_.desc.bd;
-        refinement.period = request_.frequency;
+        refinement.period = kAnnualFrequency;
         refinement.max_d = request_.max_d;
         refinement.max_seasonal_d = request_.max_bd;
         refinement.ub1 = request_.ub1;
@@ -2194,44 +2186,45 @@ class AutomaticPipeline {
         // 58-96, builder default cdf = true): the nobs fed to the
         // information/gradient scalings is y.length() - X.getColumnsCount()
         // - mapping.getDim() on the differenced-model surface.
-        const auto design = build_design();
-        const int xcols = static_cast<int>(design.columns);
+        const int xcols = static_cast<int>(build_design().columns);
         const int arma_dim = arma_parameters;
         information.nobs = static_cast<int>(y_d.size()) - xcols - arma_dim;
         record.nobs = information.nobs;
-        const auto orders = information.orders;
-        const auto rows = static_cast<std::ptrdiff_t>(y_d.size());
-        std::vector<std::vector<double>> columns;
-        for (int j = 0; j < xcols; ++j) {
-          const auto first = design.values.begin() + j * rows;
-          columns.emplace_back(first, first + rows);
-        }
-        bool rejected = false;
-        information.deviance = [&](const std::vector<double>& raw) -> std::optional<double> {
-          const auto point = columns.empty()
-              ? detail::pinned_deviances_evaluate(
-                    y_d, orders.p, orders.bp, orders.q, orders.bq, request_.frequency, {}, raw)
-              : detail::pinned_deviances_evaluate_multi(
-                    y_d, orders.p, orders.bp, orders.q, orders.bq, request_.frequency, columns, raw);
-          if (!point || (!columns.empty() && (point->rank != xcols ||
-              point->e.size() != y_d.size() || !std::isfinite(point->ssq_e)))) {
-            rejected = true;
-            return std::nullopt;
-          }
-          return point->ssq_e;
-        };
-        auto information_result = final_information(information);
-        if (xcols > 0 && (rejected || information_result.status != final_information_status::available)) {
-          // Use one arithmetic path for the entire stencil. In particular,
-          // a rejected scalar node must not mix a general likelihood into
-          // a finite difference.
-          const MaskedSeries series = make_differenced_series();
+        if (xcols == 0) {
+          // The bit-pinned deviances domain (the design-free machine).
+          const SarimaOrders orders = information.orders;
+          const std::vector<double> differenced = y_d;
           information.deviance =
-              [&](const std::vector<double>& raw) -> std::optional<double> {
+              [orders,
+               differenced](const std::vector<double>& x) -> std::optional<double> {
+            const auto point = detail::pinned_deviances_evaluate(
+                differenced, static_cast<std::size_t>(orders.p),
+                static_cast<std::size_t>(orders.bp),
+                static_cast<std::size_t>(orders.q),
+                static_cast<std::size_t>(orders.bq), kAnnualFrequency, {}, x);
+            if (!point) {
+              return std::nullopt;
+            }
+            return point->ssq_e;
+          };
+        } else {
+          // The concentrated deviance mapping at the candidate ARMA on the
+          // differenced-model surface (contract delta: the CompoundMapping
+          // jacobian block lands as measured-tier data, the G2 recipe, never
+          // bit-claimed).
+          const RegressionDesign design = build_design();
+          const MaskedSeries series = make_differenced_series();
+          const Description desc = model_.desc;
+          information.deviance =
+              [this, design, series,
+               desc](const std::vector<double>& raw) -> std::optional<double> {
+            const Description restore_desc = model_.desc;
+            model_.desc = desc;  // raw_blocks reads the order sizes
             const auto blocks = raw_blocks(raw);
-            const auto fit = sarima_regression_likelihood(
+            model_.desc = restore_desc;
+            RegressionLikelihood fit = sarima_regression_likelihood(
                 series, design, blocks[0], blocks[1], blocks[2], blocks[3],
-                request_.frequency, 0, 0);
+                kAnnualFrequency, 0, 0);
             if (fit.status != "available" ||
                 !std::isfinite(fit.sum_squared_standardized) ||
                 fit.finite_count == 0 ||
@@ -2242,8 +2235,9 @@ class AutomaticPipeline {
                    detail::fdlibm_exp(fit.sum_log_finite_variances /
                             static_cast<double>(fit.finite_count));
           };
-          information_result = final_information(information);
         }
+        final_information_result information_result =
+            final_information(information);
         record.fx = information_result.fx;
         switch (information_result.status) {
           case final_information_status::available:
@@ -2320,7 +2314,7 @@ class AutomaticPipeline {
     }
     detail::PinnedRegressionDiagnostics diagnostics;
     const auto fit = detail::pinned_deviances_evaluate_multi(
-        yd_, desc.p, desc.bp, desc.q, desc.bq, request_.frequency, columns, point,
+        yd_, desc.p, desc.bp, desc.q, desc.bq, kAnnualFrequency, columns, point,
         detail::PinnedComputerShape::Full, &diagnostics);
     if (!fit || fit->b.size() != columns.size())
       throw std::runtime_error("stock X-13 final likelihood unavailable");
@@ -2337,7 +2331,7 @@ class AutomaticPipeline {
       if (desc.mean)
         for (auto& value : stationary) value -= fit->b.front();
       auto innovations = detail::pinned_fast_kalman_residuals(
-          stationary, desc.p, desc.bp, desc.q, desc.bq, request_.frequency, point);
+          stationary, desc.p, desc.bp, desc.q, desc.bq, kAnnualFrequency, point);
       if (!innovations)
         throw std::runtime_error("stock X-13 final residuals unavailable");
       residuals = std::move(*innovations);
@@ -2382,7 +2376,7 @@ class AutomaticPipeline {
     out.log_likelihood = estimation.log_likelihood;
     out.effective_observations = static_cast<std::size_t>(
         static_cast<int>(y_.size()) -
-        (model_.desc.d + model_.desc.bd * request_.frequency));
+        (model_.desc.d + model_.desc.bd * kAnnualFrequency));
 
     // The landing composition at the final point (the G2 recipe; never
     // bit-claimed): the outlier coefficients and the AICC echo.
@@ -2410,9 +2404,6 @@ class AutomaticPipeline {
       // column of the stage-2 battery), one name entry per column.
       AutoCalendarLanding record;
       record.preadjusted = td_preadjust_;
-      record.td_clustering = request_.td_clustering;
-      record.td_lp_column = td_lp_column_;
-      record.easter_duration = easter_duration_;
       if (td_landed_) {
         for (std::size_t j = 0; j < td_dim(); ++j) {
           record.names.push_back("td");
@@ -2462,7 +2453,7 @@ class AutomaticPipeline {
         // estimation domain, factors != 1 - the rsa2c accumulator
         // structure) minus the sum log z of the adjusted log series.
         const std::size_t skip = static_cast<std::size_t>(
-            model_.desc.d + model_.desc.bd * request_.frequency);
+            model_.desc.d + model_.desc.bd * kAnnualFrequency);
         double jacobian = 0., zsum = 0.;
         for (std::size_t i = skip; i < y_.size(); ++i) {
           if (td_factors_[i] != 1.0) jacobian += detail::fdlibm_log(td_factors_[i]);
@@ -2471,7 +2462,7 @@ class AutomaticPipeline {
         adjusted_log_likelihood += jacobian - zsum;
       } else if (out.log) {
         const std::size_t skip = static_cast<std::size_t>(
-            model_.desc.d + model_.desc.bd * request_.frequency);
+            model_.desc.d + model_.desc.bd * kAnnualFrequency);
         for (std::size_t i = skip; i < request_.input.size(); ++i) {
           adjusted_log_likelihood -= detail::fdlibm_log(request_.input[i]);
         }
@@ -2485,7 +2476,7 @@ class AutomaticPipeline {
     // fit's seam, decoder-shaped X-11 block: Msr seasonal requests and the
     // automatic Henderson length pass straight to the qualified unit).
     X13FitResult& fit_result = out.fit;
-    fit_result.frequency = request_.frequency;
+    fit_result.frequency = kAnnualFrequency;
     fit_result.first_period = request_.first_period;
     fit_result.log = out.log;
     fit_result.seasonal = request_.seasonal;
@@ -2517,7 +2508,7 @@ class AutomaticPipeline {
       // convention as the oracle's arma facts) plus the mean-correction
       // flag, the exact inputs of the pinned ExactArimaForecasts route.
       ArimaForecastModel forecasts_model;
-      forecasts_model.period = request_.frequency;
+      forecasts_model.period = kAnnualFrequency;
       forecasts_model.p = out.p;
       forecasts_model.q = out.q;
       forecasts_model.bp = out.bp;
@@ -2543,7 +2534,7 @@ class AutomaticPipeline {
     }
     if (out.stock_calendar) {
       const auto& record = *out.stock_calendar;
-      const calendar_domain extended{request_.first_year, request_.first_period, request_.frequency, static_cast<int>(request_.input.size()) + nf};
+      const calendar_domain extended{request_.first_year, request_.first_period, 12, static_cast<int>(request_.input.size()) + nf};
       const auto columns = x13_rsa2c_calendar_columns(record.selection, out.log, extended);
       for (std::size_t i = 0; i < columns.size(); ++i) {
         const auto cls = record.names[i] == "easter" ? X13VariableClass::moving_holiday : X13VariableClass::days_related;
@@ -2562,7 +2553,7 @@ class AutomaticPipeline {
       // factor pair when the preadjust arm is live.
       const auto& record = *out.auto_calendar;
       const calendar_domain extended{request_.first_year, request_.first_period,
-          request_.frequency, static_cast<int>(request_.input.size()) + nf};
+          12, static_cast<int>(request_.input.size()) + nf};
       std::vector<std::vector<double>> columns;
       if (td_landed_) {
         columns = trading_days_contrast(td_clustering(), extended);
@@ -2599,7 +2590,7 @@ class AutomaticPipeline {
               static_cast<std::size_t>(nf),
           0.);
       fill_outlier_column(variable.type,
-          static_cast<std::size_t>(nb) + variable.position, request_.frequency,
+          static_cast<std::size_t>(nb) + variable.position, kAnnualFrequency,
           transitory_rate_, column);
       allocation.columns = {std::move(column)};
       preadjust.variables.push_back(std::move(allocation));
@@ -2616,15 +2607,15 @@ class AutomaticPipeline {
     }
 
     const int extended_first_period =
-        ((request_.first_period - 1 - nb) % request_.frequency +
-            request_.frequency) %
-            request_.frequency +
+        ((request_.first_period - 1 - nb) % kAnnualFrequency +
+            kAnnualFrequency) %
+            kAnnualFrequency +
         1;
     MaskedSeries series;
     series.values = fit_result.preadjustment.out;
     series.missing.assign(fit_result.preadjustment.out.size(), 0);
     fit_result.selection = x11_selection_pass(
-        series, request_.frequency, extended_first_period, request_.seasonal,
+        series, kAnnualFrequency, extended_first_period, request_.seasonal,
         request_.trend_length, *request_.sigma, request_.msr_policy,
         request_.lower_sigma, request_.upper_sigma, nb, nf,
         fit_result.mode_effective);
@@ -2731,7 +2722,7 @@ class AutomaticPipeline {
 // ---------------------------------------------------------------------------
 
 namespace {
-X13AutomaticFitResult fit_regular(const X13AutomaticRequest& request, bool fixed_structure, bool calendar = false) {
+X13AutomaticFitResult fit_monthly(const X13AutomaticRequest& request, bool fixed_structure, bool calendar = false) {
   X13AutomaticFitResult out;
 
   // Shape validation (throws std::invalid_argument, as the seams below do).
@@ -2742,12 +2733,11 @@ X13AutomaticFitResult fit_regular(const X13AutomaticRequest& request, bool fixed
   if (request.input.empty()) {
     throw std::invalid_argument("x13 automatic fit requires a non-empty series");
   }
-  if (request.frequency != 12 && (request.frequency != 4 || fixed_structure ||
-      request.automatic_trading_days || request.use_easter_detection)) {
+  if (request.frequency != 12) {
     out.status = "unsupported:x13 automatic fit monthly series only";
     return out;
   }
-  if (request.first_period < 1 || request.first_period > request.frequency) {
+  if (request.first_period < 1 || request.first_period > 12) {
     throw std::invalid_argument(
         "x13 automatic fit first_period is a 1-based month index");
   }
@@ -2802,8 +2792,8 @@ X13AutomaticFitResult fit_regular(const X13AutomaticRequest& request, bool fixed
     throw std::invalid_argument(
         "x13 automatic fit easter battery requests unsupported durations/eps");
   }
-  const auto months = [&](int count) -> std::int64_t {
-    return count < 0 ? -static_cast<std::int64_t>(count) * request.frequency : count;
+  const auto months = [](int count) -> std::int64_t {
+    return count < 0 ? -static_cast<std::int64_t>(count) * kAnnualFrequency : count;
   };
   const auto backcast = months(request.backcast);
   const auto forecast = months(request.forecast);
@@ -2859,7 +2849,7 @@ X13AutomaticFitResult fit_stock_airline(const std::vector<double>& observations,
   spec.seasonal.assign(12, X11SeasonalRequest::msr);
   spec.sigma = X11SigmaPolicy::legacy;
   spec.forecast = -1;
-  return fit_regular(spec, true, calendar);
+  return fit_monthly(spec, true, calendar);
 }
 
 }  // namespace
@@ -2881,7 +2871,7 @@ int jvm_aicc_select_best(double baseline_aicc,
 }
 
 X13AutomaticFitResult x13_automatic_fit(const X13AutomaticRequest& request) {
-  return fit_regular(request, false);
+  return fit_monthly(request, false);
 }
 
 X13AutomaticFitResult x13_estimated_rsa0(const std::vector<double>& observations, int year, int month) {
@@ -2934,7 +2924,7 @@ X13StockResidualDiagnostics x13_automatic_residual_diagnostics(const X13Automati
   // mirrored by portable_residual_normality.
   return {tramo_residual_standard_error(stats.residual_ssq, static_cast<int>(fit.effective_observations),
                                         static_cast<int>(stats.estimated_parameters)),
-          tramo_residual_ljung_box(stats.full_residuals, fit.p + fit.q + fit.bp + fit.bq, fit.fit.frequency == 4 ? 16 : 24),
+          monthly_tramo_residual_ljung_box(stats.full_residuals, fit.p + fit.q + fit.bp + fit.bq),
           tramo_residual_normality(stats.full_residuals)};
 }
 
@@ -2977,24 +2967,13 @@ X13StockForecastErrors x13_stock_forecast_errors(const X13AutomaticFitResult& fi
 
 namespace {
 
-// The JVM mean-correction design column (TrendConstantFactory.compute, whose
-// recurrence polynomial is UnitRoots.D(d).times(UnitRoots.D(period, bd)) -
-// UnitRoots.D(k) is the SPARSE 1 - B^k, coefficients [0] = 1 and [k] = -1
-// (javap UnitRoots D(int): fromDegree(k) with [0] = 1, [k] = -1), NOT the
-// binomial (1 - B)^k - and D(period, 0) is Polynomial.ONE). The column is the
-// zero-seeded step response of that polynomial: zeros before degree
-// d + 12*bd, then value 1 - sum_i poly_i * value[t - i]. With d = 1 the two
-// readings coincide and the column is the whole-year counter 0, 1, ... the
-// captures show; with no differencing it degenerates to the constant one. At
-// d = 2 the sparse reading is the paired-step column (0, 0, 1, 1, 2, 2, ...)
-// the TrendConstantFactory probe and the td7noe/tdeff dmx rows show - the
-// binomial (1 - B)^2 reading would grow quadratically and diverge.
-std::vector<double> trend_constant_column(int d, int bd, std::size_t len, int frequency) {
-  std::vector<double> difference(static_cast<std::size_t>(d + frequency * bd + 1), 0.);
-  difference[0] = 1.;
-  if (d > 0) difference[d] -= 1.;
-  if (bd > 0) difference[frequency * bd] -= 1.;
-  if (d > 0 && bd > 0) difference[d + frequency * bd] += 1.;
+// The JVM mean-correction design column (TrendConstantFactory.compute): the
+// step response of 1 / D(B) for the description's own differencing polynomial,
+// zeros before degree D, then value 1 - sum_i D_i * value[t - i]. With
+// d + bd = 1 this is the whole-year counter 0, 1, ... the capture shows; with
+// no differencing it degenerates to the constant one.
+std::vector<double> trend_constant_column(int d, int bd, std::size_t len) {
+  const auto difference = difference_polynomial(d, bd, kAnnualFrequency);
   const std::size_t degree = difference.size() - 1;
   std::vector<double> column(len, 0.);
   for (std::size_t t = degree; t < len; ++t) {
@@ -3017,7 +2996,7 @@ X13StockForecastErrors x13_automatic_forecast_errors(const X13AutomaticFitResult
   const auto& stats = *fit.stock_likelihood;
   const auto& observed = fit.fit.preadjustment.a1;
   if (observed.empty() ||
-      observed.size() != fit.effective_observations + static_cast<std::size_t>(fit.d + fit.fit.frequency * fit.bd))
+      observed.size() != fit.effective_observations + static_cast<std::size_t>(fit.d + 12 * fit.bd))
     throw std::invalid_argument("invalid X-13 automatic forecast domain");
   if (observed.size() > static_cast<std::size_t>(std::numeric_limits<int>::max() - months))
     throw std::length_error("extended X-13 automatic forecast domain exceeds index range");
@@ -3026,7 +3005,7 @@ X13StockForecastErrors x13_automatic_forecast_errors(const X13AutomaticFitResult
       fit.coefficients[2].size() != static_cast<std::size_t>(fit.bp) ||
       fit.coefficients[3].size() != static_cast<std::size_t>(fit.bq))
     throw std::invalid_argument("X-13 automatic ARMA blocks mismatch the description");
-  const calendar_domain domain{stats.start_year, stats.start_month, fit.fit.frequency,
+  const calendar_domain domain{stats.start_year, stats.start_month, 12,
       static_cast<int>(observed.size()) + months};
 
   // The transformed series including every in-sample effect (the JVM regY()
@@ -3034,7 +3013,7 @@ X13StockForecastErrors x13_automatic_forecast_errors(const X13AutomaticFitResult
   // removed before the filter).
   std::vector<double> response = observed;
   std::vector<std::vector<double>> columns;
-  if (fit.mean) columns.push_back(trend_constant_column(fit.d, fit.bd, response.size() + months, fit.fit.frequency));
+  if (fit.mean) columns.push_back(trend_constant_column(fit.d, fit.bd, response.size() + months));
   if (fit.stock_calendar) {
     const auto& calendar = *fit.stock_calendar;
     auto calendar_columns = x13_rsa2c_calendar_columns(calendar.selection, fit.log, domain);
@@ -3044,37 +3023,10 @@ X13StockForecastErrors x13_automatic_forecast_errors(const X13AutomaticFitResult
       for (std::size_t i = 0; i < response.size(); ++i) response[i] *= factors[i];
     }
   }
-  if (fit.auto_calendar) {
-    // The 21-I landed calendar (stages 1-2): the JVM forecast design is the
-    // landed regression matrix evaluated on the extended domain
-    // (internalForecasts, bytecode offsets 118-124: regressionMatrix(
-    // domain.extend(0, h))), the landed td/lp/easter columns computing their
-    // future rows through the same pinned factories the landing estimation
-    // ran on (the calendar_generation mirror is bit-exact there). The LoP
-    // preadjust arm additionally carries the leap factors inside the
-    // response — regY() removes the preadjusted effect from the transformed
-    // series, the driver's y_ = log(a1 * f) data (mirroring the RSA2c
-    // working-day arm above).
-    const auto& landing = *fit.auto_calendar;
-    if (landing.preadjusted) {
-      const auto factors = x13_rsa2c_leap_factors(domain, false);
-      for (std::size_t i = 0; i < response.size(); ++i) response[i] *= factors[i];
-    }
-    if (!landing.names.empty() && landing.names.front() == "td") {
-      const auto td_columns = trading_days_contrast(
-          static_cast<day_clustering>(landing.td_clustering), domain);
-      columns.insert(columns.end(), td_columns.begin(), td_columns.end());
-      if (landing.td_lp_column)
-        columns.push_back(length_of_period_column(calendar_lop::leap_year, domain));
-    }
-    if (landing.easter_duration)
-      columns.push_back(easter_column(landing.easter_duration,
-          easter_correction::pre_computed, -1, domain));
-  }
   if (fit.log) for (auto& value : response) value = detail::fdlibm_log(value);
   for (const auto& effect : fit.variables) {
     auto& column = columns.emplace_back(observed.size() + months);
-    fill_outlier_column(effect.type, effect.position, fit.fit.frequency, transitory_change_rate(fit.fit.frequency, 0.7), column);
+    fill_outlier_column(effect.type, effect.position, 12, 0.7, column);
   }
   const auto p = columns.size();
   if (stats.coefficients.size() != p || stats.regression_covariance.size() != p * p ||
@@ -3085,7 +3037,7 @@ X13StockForecastErrors x13_automatic_forecast_errors(const X13AutomaticFitResult
   auto errors = detail::sarima_forecast_uncertainty(response, columns,
       fit.coefficients[0], fit.coefficients[2],
       fit.coefficients[1], fit.coefficients[3], fit.d, fit.bd,
-      stats.coefficients, stats.regression_covariance, variance, fit.log, months, fit.fit.frequency);
+      stats.coefficients, stats.regression_covariance, variance, fit.log, months);
   if (!errors) return {"covariance_range", {}};
   return {"available", std::move(*errors)};
 }

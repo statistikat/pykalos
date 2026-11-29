@@ -14,25 +14,6 @@ struct FiniteObservation {
     std::vector<double> pz;
 };
 
-// Validated transition and disturbance loadings for repeated predictions.
-// Entries in each row retain their original dot product order.
-class FiniteStatePrediction {
-public:
-    FiniteStatePrediction(const DenseMatrix& transition, const DenseMatrix& noise_loading,
-                          const Interrupt& interrupt);
-
-private:
-    friend class FiniteStateFactor;
-    struct Entry {
-        std::size_t column;
-        double value;
-    };
-    DenseMatrix noise_loading_;
-    std::vector<std::size_t> row_offsets_;
-    std::vector<Entry> entries_;
-    bool single_noise_hessenberg_ = false;
-};
-
 // A unit-scale finite covariance P=C C'. Unlike a Cholesky covariance API,
 // zero/rank-deficient factors are allowed. QR compression keeps all columns;
 // it never decides the diffuse rank or drops weak positive finite directions.
@@ -51,7 +32,6 @@ public:
                  double h, const Interrupt& interrupt = {});
     void predict(const DenseMatrix& transition, const DenseMatrix& noise_loading,
                   const Interrupt& interrupt = {});
-    void predict(const FiniteStatePrediction& prediction, const Interrupt& interrupt);
     DenseMatrix covariance(const Interrupt& interrupt = {}) const;
 
     // Item-29 design D4 (docs/item29-diffuse-filter-probe-2026-11-26.md §4
@@ -76,30 +56,12 @@ public:
     void compress_to_stationary_block(std::size_t stationary_rows,
                                       const Interrupt& interrupt = {});
     std::size_t post_pivot_rebuild_count() const { return post_pivot_rebuild_count_; }
-    // vbuf adoption (maintainer ruling 2026-11-29, arithmetic-contract probe
-    // dossier tmp_opencode/m26-perf/ARITHMETIC-CONTRACT-PROBE-2026-11-29.md
-    // option 1): buffer-reuse siblings of observation/observation_loading.
-    // Same operations, same term order and accumulation widths, caller-owned
-    // persistent outputs; no per-call allocation. The time recursion is
-    // serial (OpenMP contract) and these buffers are per-factor-instance,
-    // not global.
-    void observation_loading_into(const std::vector<double>& z, std::vector<double>& out,
-                                  const Interrupt& interrupt) const;
-    void observation_into(const std::vector<double>& z, double h, long double& variance,
-                          std::vector<double>& pz, std::vector<double>& loading,
-                          const Interrupt& interrupt) const;
-    // The loading is C' z from observation_into() on this factor before any
-    // update or prediction.
-    void update_from_loading(const std::vector<double>& gain, const std::vector<double>& loading,
-                             double h, const Interrupt& interrupt);
     double post_pivot_rebuild_residual() const { return post_pivot_rebuild_residual_; }
 
 private:
-    enum class Compression { general, triangular, prediction_hessenberg };
     std::vector<double> observation_loading(const std::vector<double>& z,
                                             const Interrupt& interrupt) const;
-    void compress_transpose(std::size_t rows, const Interrupt& interrupt,
-                            Compression compression = Compression::general);
+    void compress_transpose(std::size_t rows, const Interrupt& interrupt);
 
     DenseMatrix factor_;
     std::size_t post_pivot_rebuild_count_ = 0;
