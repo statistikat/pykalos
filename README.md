@@ -1,9 +1,35 @@
 # pykalos
 
-Minimal Python bindings calling [Kalos](https://github.com/statistikat/kalos).
-`core_version()`, `capabilities()` and `convolve(left, right)` are the raw
-surface; `x13_automatic(series, ...)` runs the qualified automatic-spec X-13
-preprocessing pipeline (item 21-H) through the same pinned core.
+Python bindings for the Kalos seasonal-adjustment engine. This version uses the same
+Kalos commit as rkalos 0.1.0.9051, `d41f8c93304712e78e24a1effa204fc5a9e3dbc7`.
+The wheel includes the native engine. R is only needed to regenerate R reference values.
+
+## Public workflows
+
+| Workflow | Python entry points |
+| --- | --- |
+| X-13 adjustment | `x13_fit` for fixed coefficients, `x13_estimated` for stock monthly or quarterly fits, `x13_automatic` for monthly or quarterly automatic fits. `native_x13_fit_automatic` accepts the five explicit R-style specification blocks. |
+| TRAMO/SEATS adjustment | `tramoseats_fit` supports monthly and quarterly RSA0 through RSA5 and RSAfull. Use `native_tramo_preprocess` for monthly TR1, TR3 and TRfull preprocessing. |
+| SARIMA inference | `prepare_inputs`, fixed and regression likelihoods, ARMA parameter mapping, optimization, identification, information matrices, residuals, interpolation, forecasts and original-scale prediction moments. |
+| X-11 stages | Filter weights and endpoints, seasonal processing, Henderson trend selection, moving seasonality ratio (MSR) selection and resolution, normalization and initial additive B tables. |
+| Diagnostics | `monthly_adjusted_seasonality` and `native_residual_trading_days_tests`. Successful estimated X-13 fits also return the M-statistics and irregular forecast. |
+
+Pass ordinary Python sequences. Supply the calendar explicitly with one-based months
+or quarters. Row positions in the returned dictionaries are zero-based. A filtered
+series can carry separate `values` and `missing` arrays. For example, to estimate
+an integrated MA(1) model with missing observations and forecast on the original scale:
+
+```python
+import pykalos
+
+objective = pykalos.arma_objective_setup(
+    series, start=(2000, 1), frequency=12, ma=[None], d=1,
+    transformation="log", forecast_horizon=12,
+)
+fit = pykalos.arma_optimize(objective)
+prediction = pykalos.arma_forecasts(objective, fit["coordinates"])
+original_means = prediction["original_moments"]["means"]
+```
 
 The TRAMO preprocessing functions use the frozen 23-B contract.
 `tramo_critical_value(n)` returns the critical value for an observation count.

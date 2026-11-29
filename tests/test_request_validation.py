@@ -14,7 +14,7 @@ Pins the two P1 sections of adaption_in_the_implemetation_needed.md
   budgets must be sign-checked before the size_t conversion.
 
 It ALSO pins the other half of the doctrine: valid-but-unsupported
-requests (quarterly frequency, NaN series, deferred flags, narrow outlier
+requests (unsupported frequency, NaN series, deferred flags, narrow outlier
 spans) keep the core's verbatim status responses — the boundary only
 refuses malformed input — and valid monthly/quarterly rows and the
 accepted numpy interop set (integer scalars, bool_ flags on the product
@@ -121,9 +121,9 @@ class IntegerSlotTest(unittest.TestCase):
         # The documented accepted interop set: numpy integer scalars pass
         # and the request reaches the CORE (quarterly -> core status, the
         # cheap pre-fit refusal), proving no boundary TypeError.
-        result = quick_request(frequency=np.int64(4), start_period=np.int64(1),
+        result = quick_request(frequency=np.int64(6), start_period=np.int64(1),
                                backcast=np.int64(0), forecast=np.int64(2),
-                               seasonal=["msr"] * 4)
+                               seasonal=["msr"] * 6)
         self.assertEqual(result["status"], MONTHLY_ONLY)
         self.assertFalse(result["available"])
 
@@ -248,7 +248,7 @@ class SeriesTest(unittest.TestCase):
         # — proven cheaply through the quarterly pre-fit core refusal.
         values = list(QUICK["values"])
         kw = dict(start_year=QUICK["first_year"], start_period=QUICK["first_period"],
-                  frequency=4, seasonal=["msr"] * 4)
+                  frequency=6, seasonal=["msr"] * 6)
         self.assertEqual(pykalos.x13_automatic(tuple(values), **kw)["status"],
                          MONTHLY_ONLY)
         self.assertEqual(pykalos.x13_automatic(iter(values), **kw)["status"],
@@ -279,14 +279,14 @@ class SeriesTest(unittest.TestCase):
         # float64 view both still reach the core (quarterly keeps it cheap).
         arr = np.arange(2 * len(QUICK["values"]), dtype=np.int64)
         self.assertEqual(pykalos.x13_automatic(
-            arr, start_year=1990, start_period=1, frequency=4,
-            seasonal=["msr"] * 4)["status"], MONTHLY_ONLY)
+            arr, start_year=1990, start_period=1, frequency=6,
+            seasonal=["msr"] * 6)["status"], MONTHLY_ONLY)
         ro = np.asarray(QUICK["values"], dtype=np.float64)
         ro.setflags(write=False)
         self.assertEqual(pykalos.x13_automatic(
             ro, start_year=QUICK["first_year"],
             start_period=QUICK["first_period"],
-            frequency=4, seasonal=["msr"] * 4)["status"], MONTHLY_ONLY)
+            frequency=6, seasonal=["msr"] * 6)["status"], MONTHLY_ONLY)
 
 
 def _raw_request(**over):
@@ -404,7 +404,7 @@ class RawBoundaryTest(unittest.TestCase):
     def test_numpy_array_and_int_input_still_accepted_raw(self):
         # Preserved raw support: float64 and int64 1-D arrays (cheap core
         # refusal keeps this fast).
-        base = _raw_request(frequency=4, seasonal=["msr"] * 4)
+        base = _raw_request(frequency=6, seasonal=["msr"] * 6)
         base["input"] = np.asarray(QUICK["values"])
         self.assertEqual(pykalos.x13_automatic_fit(base)["status"], MONTHLY_ONLY)
         base["input"] = np.arange(len(QUICK["values"]), dtype=np.int64) + 100
@@ -421,7 +421,7 @@ class RawBoundaryTest(unittest.TestCase):
 
     @unittest.skipUnless(HAS_NUMPY, "numpy not installed")
     def test_numpy_integer_scalars_accepted_raw(self):
-        base = _raw_request(frequency=np.int64(4), seasonal=["msr"] * 4,
+        base = _raw_request(frequency=np.int64(6), seasonal=["msr"] * 6,
                             backcast=np.int64(0), forecast=np.int64(2),
                             outlier_max_round=np.int64(30),
                             outlier_max_outliers=np.int64(30))
@@ -460,10 +460,10 @@ class CoreStatusPinnedTest(unittest.TestCase):
         self.assertTrue(result["available"])
         self.assertEqual(result["sigma_policy_provenance"], "legacy (default)")
 
-    def test_quarterly_valid_request_keeps_core_status(self):
-        # frequency=4 is WELL-FORMED but unsupported: it must reach the
+    def test_unsupported_frequency_valid_request_keeps_core_status(self):
+        # frequency=6 is WELL-FORMED but unsupported: it must reach the
         # core and keep the verbatim status (never a boundary TypeError).
-        result = quick_request(frequency=4, seasonal=["msr"] * 4)
+        result = quick_request(frequency=6, seasonal=["msr"] * 6)
         self.assertEqual(result["status"], MONTHLY_ONLY)
         self.assertFalse(result["available"])
 

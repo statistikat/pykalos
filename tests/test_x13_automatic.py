@@ -165,7 +165,7 @@ class BoundarySurfaceTest(unittest.TestCase):
         self.assertEqual(auto["schema_version"], 3)  # 21-H.4: horizon envelope
         self.assertEqual(auto["sigma_policy_default"], "legacy")
         self.assertTrue(auto["x13_automatic_qualified"])
-        self.assertTrue(auto["monthly_only"])
+        self.assertFalse(auto["monthly_only"])
         self.assertNotIn("zero_horizon_only", auto)  # b2573fc pin, deleted at f500162
         self.assertIn("negative annual counts", auto["horizon_envelope"])
         self.assertEqual(auto["estimation_solver"], "pinned_levenberg_marquardt")
@@ -202,7 +202,7 @@ class BoundarySurfaceTest(unittest.TestCase):
                                          start_period=c["first_period"], **kw)
 
         cases = [
-            ({"frequency": 4, "seasonal": ["msr"] * 4},
+            ({"frequency": 6, "seasonal": ["msr"] * 6},
              "unsupported:x13 automatic fit monthly series only"),
             ({"use_user_variables": True},
              "unsupported:x13 automatic fit defers calendar/easter/TD/user detection (21-I)"),

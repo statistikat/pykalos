@@ -28,7 +28,7 @@ from operator import index as _index
 #     REFUSED at the boundary. NaN/Inf elements stay the core's policy
 #     (documented "complete finite series" status), matching the M2
 #     convolve-boundary doctrine.
-# Well-formed-but-unsupported requests (e.g. frequency=4) are NOT refused
+# Well-formed-but-unsupported requests (e.g. frequency=6) are NOT refused
 # here: they reach the core and keep its documented status strings.
 
 _TEXT_TYPES = (str, bytes, bytearray, memoryview)

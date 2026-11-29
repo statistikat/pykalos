@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cfenv>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -145,99 +146,208 @@ FiniteObservation FiniteStateFactor::observation(const std::vector<double>& z, d
     return {variance, std::move(pz)};
 }
 
-void FiniteStateFactor::compress_transpose(std::size_t rows, const Interrupt& interrupt) {
+void FiniteStateFactor::observation_loading_into(const std::vector<double>& z,
+                                                 std::vector<double>& out,
+                                                 const Interrupt& interrupt) const {
+    // vbuf adoption (ruling 2026-11-29, dossier option 1): identical term
+    // order and long-double accumulation to observation_loading,
+    // pointer-local reads, caller-owned buffer. The manual i + m * j index
+    // equals the accessor's own values_.at(row + column * rows_) reading for
+    // this square factor, so every entry bit-matches.
+    const auto m = dimension();
+    if (z.size() != m) throw std::invalid_argument("finite state observation dimensions must agree");
+    for (const auto value : z) if (!std::isfinite(value)) throw std::invalid_argument("finite state observation coefficients must be finite");
+    out.assign(m, 0);
+    const auto& fv = factor_.values();
+    for (std::size_t j = 0; j < m; ++j) {
+        checkpoint(interrupt);
+        long double value = 0;
+        for (std::size_t i = 0; i < m; ++i) value += static_cast<long double>(z[i]) * fv[i + m * j];
+        out[j] = checked(value);
+    }
+}
+
+void FiniteStateFactor::observation_into(const std::vector<double>& z, double h,
+                                         long double& variance, std::vector<double>& pz,
+                                         std::vector<double>& loading,
+                                         const Interrupt& interrupt) const {
+    // vbuf adoption (ruling 2026-11-29): observation() writing its loading,
+    // variance and projected loading into caller-owned persistent buffers.
+    // The variance keeps the long-double contract-scratch binding
+    // (accumulate in long double, convert once — range contract rule 5).
+    check_variance(h);
+    const auto m = dimension();
+    const auto& fv = factor_.values();
+    if (post_pivot_rebuild_count_ != 0 && h == 0 && z.size() == m &&
+        z.front() == 1 && std::all_of(z.begin() + 1, z.end(), [](double value) { return value == 0; }) &&
+        std::fegetround() == FE_TONEAREST) {
+        // The reduced factor is lower triangular. For z = e1, C' z has
+        // just its first entry and P z is that entry times C's first column.
+        // Preserve the reference dot products' initial +0 accumulation.
+        checkpoint(interrupt);
+        loading.assign(m, 0);
+        loading.front() = checked(0.0L + fv.front());
+        const double first = loading.front();
+        variance = checked(static_cast<long double>(first) * first);
+        if (first != 0 && variance == 0) throw std::underflow_error("finite innovation variance underflows");
+        pz.resize(m);
+        for (std::size_t i = 0; i < m; ++i)
+            pz[i] = checked(0.0L + static_cast<long double>(fv[i]) * first);
+        return;
+    }
+    observation_loading_into(z, loading, interrupt);
+    double norm = std::sqrt(h);
+    for (const auto value : loading) norm = checked(kalos::detail::glibc_hypot(norm, value));
+    variance = checked(static_cast<long double>(norm) * norm);
+    if (norm != 0 && variance == 0) throw std::underflow_error("finite innovation variance underflows");
+    pz.assign(m, 0);
+    for (std::size_t i = 0; i < m; ++i) {
+        long double value = 0;
+        for (std::size_t j = 0; j < m; ++j) value += static_cast<long double>(fv[i + m * j]) * loading[j];
+        pz[i] = checked(value);
+    }
+}
+
+void FiniteStateFactor::compress_transpose(std::size_t rows, const Interrupt& interrupt,
+                                           Compression compression) {
     // loading' = Q R, hence loading loading' = R' R. All m rows of R
     // are retained, including zero diagonals: this is not rank truncation.
     const auto m = dimension();
-    const int nrows = static_cast<int>(rows), cols = static_cast<int>(m);
     int info = 0;
-    std::array<double, max_states> tau;
     checkpoint(interrupt);
-    if (rows != qr_workspace_rows_) {
-        const int query_size = -1;
-        double query = 0;
-        lapack::dgeqrf(&nrows, &cols, qr_input_.data(), &nrows, tau.data(), &query, &query_size, &info);
-        checkpoint(interrupt);
-        if (info != 0) throw std::runtime_error("finite state QR workspace query failed");
-        qr_workspace_.resize(static_cast<std::size_t>(workspace_size(query, cols)));
-        qr_workspace_rows_ = rows;
+    const int cols = static_cast<int>(m);
+    if (compression != Compression::triangular &&
+        !(compression == Compression::prediction_hessenberg &&
+          lapack::try_prediction_qr(cols, qr_input_.data()))) {
+        const int nrows = static_cast<int>(rows);
+        std::array<double, max_states> tau;
+        if (rows != qr_workspace_rows_) {
+            const int query_size = -1;
+            double query = 0;
+            lapack::dgeqrf(&nrows, &cols, qr_input_.data(), &nrows, tau.data(), &query, &query_size, &info);
+            checkpoint(interrupt);
+            if (info != 0) throw std::runtime_error("finite state QR workspace query failed");
+            qr_workspace_.resize(static_cast<std::size_t>(workspace_size(query, cols)));
+            qr_workspace_rows_ = rows;
+        }
+        const int work_size = static_cast<int>(qr_workspace_.size());
+        lapack::dgeqrf(&nrows, &cols, qr_input_.data(), &nrows, tau.data(), qr_workspace_.data(), &work_size, &info);
     }
-    const int work_size = static_cast<int>(qr_workspace_.size());
-    lapack::dgeqrf(&nrows, &cols, qr_input_.data(), &nrows, tau.data(), qr_workspace_.data(), &work_size, &info);
     checkpoint(interrupt);
     if (info != 0) throw std::runtime_error("finite state QR compression failed");
-    DenseMatrix result(m, m);
-    auto& result_values = result.values();
+    // vbuf adoption (ruling 2026-11-29): reuse factor_'s storage directly.
+    // The lower triangle of the fresh R depends only on qr_input_ (not on
+    // the old factor_), and the strict upper triangle is zero-filled exactly
+    // as the fresh matrix's default-initialised storage
+    // (DenseMatrix(m, m) is values_(rows * columns, 0.0)), so the resulting
+    // bits are unchanged and the per-compression DenseMatrix acquisition is
+    // elided.
+    auto& result_values = factor_.values();
+    std::fill(result_values.begin(), result_values.end(), 0.0);
     for (std::size_t j = 0; j < m; ++j) {
         for (std::size_t i = j; i < m; ++i) result_values[i + m * j] = checked(qr_input_[j + rows * i]);
     }
-    factor_ = std::move(result);
     ++compression_count_;
 }
 
 void FiniteStateFactor::update(const std::vector<double>& gain,
                                const std::vector<double>& z, double h,
                                const Interrupt& interrupt) {
+    update_from_loading(gain, observation_loading(z, interrupt), h, interrupt);
+}
+
+void FiniteStateFactor::update_from_loading(const std::vector<double>& gain,
+                                            const std::vector<double>& loading, double h,
+                                            const Interrupt& interrupt) {
     check_variance(h);
     const auto m = dimension();
     if (gain.size() != m) throw std::invalid_argument("finite state gain dimensions must agree");
     for (const auto value : gain) if (!std::isfinite(value)) throw std::invalid_argument("finite state gain must be finite");
-    const auto w = observation_loading(z, interrupt);
+    if (loading.size() != m) throw std::invalid_argument("finite state observation dimensions must agree");
+    // With a triangular C, no observation noise, and C' z supported on the
+    // first entry, the update changes only C's first column. Its transpose
+    // stays upper triangular with a zero extra row. LAPACK would produce
+    // zero Householder coefficients and leave the retained entries intact.
+    const bool already_upper_triangular = post_pivot_rebuild_count_ != 0 && h == 0 &&
+        std::all_of(loading.begin() + 1, loading.end(), [](double value) { return value == 0; }) &&
+        std::fegetround() == FE_TONEAREST;
     const auto rows = m + 1;
     qr_input_.resize(rows * m);
     const auto& factor = factor_.values();
     const auto root_h = std::sqrt(h);
     for (std::size_t i = 0; i < m; ++i) {
-        for (std::size_t j = 0; j < m; ++j) {
+        const std::size_t columns = already_upper_triangular ? i + 1 : m;
+        for (std::size_t j = 0; j < columns; ++j) {
             qr_input_[j + rows * i] = checked(static_cast<long double>(factor[i + m * j]) -
-                                              static_cast<long double>(gain[i]) * w[j]);
+                                              static_cast<long double>(gain[i]) * loading[j]);
         }
-        qr_input_[m + rows * i] = checked(static_cast<long double>(root_h) * gain[i]);
+        if (!already_upper_triangular)
+            qr_input_[m + rows * i] = checked(static_cast<long double>(root_h) * gain[i]);
     }
-    compress_transpose(rows, interrupt);
+    compress_transpose(rows, interrupt, already_upper_triangular ?
+        Compression::triangular : Compression::general);
+}
+
+FiniteStatePrediction::FiniteStatePrediction(const DenseMatrix& transition, const DenseMatrix& noise_loading,
+                                             const Interrupt& interrupt)
+    : noise_loading_(noise_loading), row_offsets_(transition.rows() + 1) {
+    transition.validate(interrupt);
+    noise_loading.validate(interrupt);
+    const auto m = transition.rows();
+    if (m > max_states || transition.columns() != m ||
+        noise_loading.rows() != m || noise_loading.columns() > max_states) {
+        throw std::invalid_argument("finite state prediction dimensions must agree and have at most 32 disturbances");
+    }
+    const auto& transition_values = transition.values();
+    single_noise_hessenberg_ = noise_loading.columns() == 1;
+    for (std::size_t i = 0; i < m; ++i) {
+        for (std::size_t k = 0; k < m; ++k) {
+            const double value = transition_values[i + m * k];
+            if (value != 0) {
+                entries_.push_back({k, value});
+                if (k > i + 1) single_noise_hessenberg_ = false;
+            }
+        }
+        row_offsets_[i + 1] = entries_.size();
+    }
 }
 
 void FiniteStateFactor::predict(const DenseMatrix& transition,
                                 const DenseMatrix& noise_loading,
                                 const Interrupt& interrupt) {
-    transition.validate(interrupt);
-    noise_loading.validate(interrupt);
+    predict(FiniteStatePrediction(transition, noise_loading, interrupt), interrupt);
+}
+
+void FiniteStateFactor::predict(const FiniteStatePrediction& prediction, const Interrupt& interrupt) {
     const auto m = dimension();
-    if (transition.rows() != m || transition.columns() != m ||
-        noise_loading.rows() != m || noise_loading.columns() > max_states) {
-        throw std::invalid_argument("finite state prediction dimensions must agree and have at most 32 disturbances");
-    }
-    // The monthly companion transition is mostly zeros. Store its nonzero
-    // column indices for each row in their original accumulation order.
-    const auto& transition_values = transition.values();
+    const auto& noise_loading = prediction.noise_loading_;
+    if (noise_loading.rows() != m) throw std::invalid_argument("finite state prediction dimensions must agree");
     const auto& factor_values = factor_.values();
-    std::array<std::size_t, max_states + 1> row_offsets;
-    std::array<std::size_t, max_states * max_states> nonzero_columns;
-    std::size_t count = 0;
-    for (std::size_t i = 0; i < m; ++i) {
-        row_offsets[i] = count;
-        for (std::size_t k = 0; k < m; ++k)
-            if (transition_values[i + m * k] != 0) nonzero_columns[count++] = k;
-    }
-    row_offsets[m] = count;
+    const auto& disturbance = noise_loading.values();
     const auto rows = m + noise_loading.columns();
     qr_input_.resize(rows * m);
-    for (std::size_t j = 0; j < m; ++j) {
+    const bool triangular = post_pivot_rebuild_count_ != 0 && std::fegetround() == FE_TONEAREST;
+    for (std::size_t i = 0; i < m; ++i) {
         checkpoint(interrupt);
-        for (std::size_t i = 0; i < m; ++i) {
+        const auto first = prediction.row_offsets_[i], last = prediction.row_offsets_[i + 1];
+        // After reduction C is lower triangular. No transition term in
+        // this row can reach a column past its largest source row.
+        const auto active = triangular ? (first == last ? 0 : prediction.entries_[last - 1].column + 1) : m;
+        auto* column = qr_input_.data() + rows * i;
+        for (std::size_t j = 0; j < active; ++j) {
             long double value = 0;
-            for (std::size_t pos = row_offsets[i]; pos < row_offsets[i + 1]; ++pos) {
-                const std::size_t k = nonzero_columns[pos];
-                value += static_cast<long double>(transition_values[i + k * m]) * factor_values[k + j * m];
+            for (std::size_t pos = first; pos < last; ++pos) {
+                const auto& entry = prediction.entries_[pos];
+                value += static_cast<long double>(entry.value) * factor_values[entry.column + j * m];
             }
-            qr_input_[j + rows * i] = checked(value);
+            column[j] = checked(value);
         }
+        std::fill(column + active, column + m, 0.0);
+        for (std::size_t j = 0; j < noise_loading.columns(); ++j)
+            column[m + j] = disturbance[i + m * j];
     }
-    const auto& disturbance = noise_loading.values();
-    for (std::size_t j = 0; j < noise_loading.columns(); ++j) {
-        for (std::size_t i = 0; i < m; ++i) qr_input_[m + j + rows * i] = disturbance[i + m * j];
-    }
-    compress_transpose(rows, interrupt);
+    compress_transpose(rows, interrupt, triangular && prediction.single_noise_hessenberg_ ?
+        Compression::prediction_hessenberg : Compression::general);
 }
 
 DenseMatrix FiniteStateFactor::covariance(const Interrupt& interrupt) const {

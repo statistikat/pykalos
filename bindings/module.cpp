@@ -1,4 +1,5 @@
 #include "combined_seasonality.hpp"
+#include <kalos/x11_mstats.hpp>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 #include <algorithm>
@@ -18,6 +19,8 @@ void bind_preparation(py::module_& module);
 void bind_estimation(py::module_& module);
 void bind_seats(py::module_& module);
 void bind_tramo_preprocessing(py::module_& module);
+
+pybind11::dict x13_fit_tables(const kalos::X13FitResult&);
 
 namespace {
 using namespace pykalos_options;
@@ -628,6 +631,7 @@ py::dict estimated_model_dict(const kalos::X13AutomaticFitResult& res) {
         e["regeffect"] = v.regeffect;
         e["position"] = v.position;
         e["coefficient"] = v.coefficient;
+        e["column"] = v.column;
         vars.append(e);
     }
     o["variables"] = vars;
@@ -636,6 +640,22 @@ py::dict estimated_model_dict(const kalos::X13AutomaticFitResult& res) {
     o["aicc"] = res.aicc;
     o["effective_observations"] = res.effective_observations;
     return o;
+}
+
+void add_product_statistics(py::dict& out, const kalos::X13AutomaticFitResult& result) {
+    using namespace pybind11::literals;
+    if (result.status != "available") return;
+    const auto& f = result.fit;
+    const auto stats = kalos::x13_mstats(f);
+    py::dict battery("status"_a=stats.status, "q"_a=stats.q, "qm2"_a=stats.qm2,
+                     "q_grade"_a=stats.q_grade, "qm2_grade"_a=stats.qm2_grade);
+    for (std::size_t i = 0; i < stats.published.size(); ++i)
+        battery[py::str("m" + std::to_string(i + 1))] = stats.published[i];
+    out["x11_mstats"] = battery;
+    const auto irr = kalos::x13_automatic_irregular_forecast(result);
+    out["irregular_forecast"] = py::dict("status"_a=irr.status, "values"_a=irr.values);
+    out["effective_backcast"] = f.backcast;
+    out["effective_forecast"] = f.forecast;
 }
 
 py::dict automatic_result_dict(const kalos::X13AutomaticFitResult& res) {
@@ -666,6 +686,28 @@ py::dict automatic_result_dict(const kalos::X13AutomaticFitResult& res) {
     fit["e11"] = f.finals.e11;
     fit["finals_status"] = f.finals.status;
     o["diagnostics"] = pykalos_diagnostics::seasonality(kalos::x13_si_seasonality(f));
+    if (f.status == "available") {
+        auto tables = x13_fit_tables(f);
+        for (auto key : {"results", "finals", "finalSA", "finalTrend", "finalIrregular", "preadjustment", "selection"})
+            o[key] = tables[key];
+    }
+    if (res.status == "available" && res.stock_likelihood) {
+        using namespace pybind11::literals;
+        auto diagnostic = kalos::x13_automatic_residual_diagnostics(res);
+        const auto& lb = diagnostic.ljung_box;
+        py::object dh = py::none();
+        if (diagnostic.normality) {
+            const auto& test = *diagnostic.normality;
+            dh = py::dict("value"_a=test.value, "pvalue"_a=test.p, "df"_a=test.df);
+        }
+        o["residuals"] = py::dict("tsres"_a=res.stock_likelihood->full_residuals, "ser"_a=diagnostic.standard_error,
+            "lb"_a=py::dict("value"_a=lb.value,"pvalue"_a=lb.p,"df"_a=lb.df,"lags"_a=(f.frequency==4 ? 16 : 24)),
+            "doornikhansen"_a=dh);
+        const auto errors = kalos::x13_automatic_forecast_errors(res, f.forecast);
+        o["series_forecast_stdev"] = errors.standard_errors;
+        o["series_forecast_stdev_status"] = errors.status;
+    }
+    add_product_statistics(o, res);
     o["fit"] = fit;
     return o;
 }
@@ -676,6 +718,7 @@ py::dict estimated_stock_dict(const kalos::X13AutomaticFitResult& result, int er
     const auto& f = result.fit;
     out["diagnostics"] = pykalos_diagnostics::seasonality(kalos::x13_si_seasonality(f));
     if (result.status != "available") return out;
+    add_product_statistics(out, result);
     if (result.stock_calendar) {
         const auto& calendar = *result.stock_calendar;
         py::dict coefficients;
@@ -701,15 +744,19 @@ py::dict estimated_stock_dict(const kalos::X13AutomaticFitResult& result, int er
         normality = py::dict("value"_a=dh.value, "pvalue"_a=dh.p, "df"_a=dh.df);
     }
     out["residuals"] = py::dict("tsres"_a=likelihood.full_residuals, "ser"_a=diagnostics.standard_error,
-                                "lb"_a=py::dict("value"_a=lb.value, "pvalue"_a=lb.p, "df"_a=lb.df, "lags"_a=24),
+                                "lb"_a=py::dict("value"_a=lb.value, "pvalue"_a=lb.p, "df"_a=lb.df, "lags"_a=(f.frequency == 4 ? 16 : 24)),
                                 "doornikhansen"_a=normality);
     out["series_forecast_stdev"] = errors.standard_errors;
     out["series_forecast_stdev_status"] = errors.status;
+    auto tables = x13_fit_tables(f);
+    for (auto key : {"results", "finals", "preadjustment", "selection"}) out[key] = tables[key];
     out["mode"] = mode_name(f.mode_effective);
     out["sigma"] = sigma_name(f.sigma);
     const auto& selection = f.selection;
-    out["selection"] = py::dict("d7_henderson"_a=selection.d7.length, "final_henderson"_a=selection.final.length,
-                                "msr_filter"_a=selection.msr.selected_filter);
+    auto selected = out["selection"].cast<py::dict>();
+    selected["d7_henderson"] = selection.d7.length;
+    selected["final_henderson"] = selection.final.length;
+    selected["msr_filter"] = selection.msr.selected_filter;
     out["tables"] = py::dict("b1"_a=f.preadjustment.out, "b7"_a=selection.b.b7.values,
                              "c7"_a=selection.c.c7.values, "d7"_a=selection.d.d7.values,
                              "d10"_a=f.d10, "d11"_a=f.d11, "d12"_a=f.d12, "d13"_a=f.d13);
@@ -722,7 +769,14 @@ py::dict estimated_stock_dict(const kalos::X13AutomaticFitResult& result, int er
 
 }  // namespace
 
+void bind_analysis(py::module_&);
+void bind_x11(py::module_&);
+void bind_diagnostics(py::module_&);
+
 PYBIND11_MODULE(_kalos, m) {
+    bind_analysis(m);
+    bind_x11(m);
+    bind_diagnostics(m);
     m.doc() = "Minimal owned-buffer Kalos bindings";
     bind_preparation(m);
     bind_estimation(m);
@@ -768,7 +822,7 @@ PYBIND11_MODULE(_kalos, m) {
             "minimum_years"_a=3, "raw_tramoseats"_a=true, "restricted_x13_fit"_a=true,
             "automatic_x13_fit"_a=true);
         result["estimated_x13"] = py::dict("entry_point"_a="pykalos.x13_estimated",
-            "templates"_a=py::make_tuple("RSA0", "RSA1", "RSA2c"), "frequency"_a=12, "forecast_months"_a=12,
+            "templates"_a=py::make_tuple("RSA0", "RSA1", "RSA2c"), "quarterly_templates"_a=py::make_tuple("RSA0", "RSA1", "RSA2c"), "frequency"_a=12, "forecast_months"_a=12,
             "series_forecast_stdev"_a=true, "residuals"_a=py::make_tuple("tsres", "ser", "lb", "doornikhansen"));
         py::dict rsa0("modes"_a=py::make_tuple("additive"), "series_forecast_stdev"_a=true,
                       "residuals"_a=py::make_tuple("tsres", "ser", "lb", "doornikhansen"));
@@ -781,9 +835,10 @@ PYBIND11_MODULE(_kalos, m) {
         py::dict rsafull = rsa3.attr("copy")().cast<py::dict>();
         rsafull["automatic_calendar"] = true;
         result["tramo_seats_fit"] = py::dict(
-            "entry_point"_a="pykalos.tramoseats_fit", "templates"_a=py::make_tuple("RSA0", "RSA1", "RSA3", "RSAfull"),
+            "entry_point"_a="pykalos.tramoseats_fit", "templates"_a=py::make_tuple("RSA0", "RSA1", "RSA2", "RSA3", "RSA4", "RSA5", "RSAfull"),
+            "quarterly_templates"_a=py::make_tuple("RSA0", "RSA1", "RSA2", "RSA3", "RSA4", "RSA5", "RSAfull"),
             "frequency"_a=12, "complete_series_only"_a=true, "mode"_a="template_dependent",
-            "by_template"_a=py::dict("RSA0"_a=rsa0, "RSA1"_a=rsa1, "RSA3"_a=rsa3, "RSAfull"_a=rsafull),
+            "by_template"_a=py::dict("RSA0"_a=rsa0, "RSA1"_a=rsa1, "RSA2"_a=rsa1, "RSA3"_a=rsa3, "RSA4"_a=rsafull, "RSA5"_a=rsafull, "RSAfull"_a=rsafull),
             "approximation_retry"_a=true, "approximation_policy"_a="monthly_airline_legacy",
             "series_forecast_stdev"_a=true, "residuals"_a=true,
             "residual_ljung_box"_a=true, "residual_doornik_hansen"_a=true);
@@ -794,9 +849,10 @@ PYBIND11_MODULE(_kalos, m) {
         automatic["schema_version"] = 3;
         automatic["x13_automatic_qualified"] = true;
         automatic["sigma_policy_default"] = "legacy";  // maintainer 2026-11-17; applied at the Python wrapper, raw entry stays explicit
-        automatic["monthly_only"] = true;
+        automatic["monthly_only"] = false;
+        automatic["quarterly_templates"] = py::make_tuple("RSA3", "RSA4", "RSA5c");
         automatic["frequency"] = 12;
-        automatic["horizon_envelope"] = "nonnegative month counts or negative annual counts (12 months per year); combined extended length must fit the core index range (21-H.4)";
+        automatic["horizon_envelope"] = "nonnegative period counts or negative annual counts (one year per unit); combined extended length must fit the core index range (21-H.4)";
         automatic["full_span_outliers_only"] = true;
         automatic["transform_function"] = "auto";
         automatic["modes"] = py::make_tuple("additive", "multiplicative", "log_additive", "pseudo_additive");
@@ -846,13 +902,13 @@ PYBIND11_MODULE(_kalos, m) {
         "masked elements to NaN and the core refuses non-finite\n"
         "coefficients. NaN/Inf and empty inputs propagate the core's\n"
         "ValueError policy unchanged. The result is always a Python list.");
-    m.def("_x13_estimated", [](const std::vector<double>& series, int year, int month, const std::string& preset, int error_months) {
+    m.def("_x13_estimated", [](const std::vector<double>& series, int year, int month, const std::string& preset, int error_months, int frequency) {
         kalos::X13AutomaticFitResult result;
         {
             py::gil_scoped_release release;
-            if (preset == "RSA0") result = kalos::x13_estimated_rsa0(series, year, month);
-            else if (preset == "RSA1") result = kalos::x13_estimated_rsa1(series, year, month);
-            else if (preset == "RSA2c") result = kalos::x13_estimated_rsa2c(series, year, month);
+            if (preset == "RSA0") result = kalos::x13_estimated_rsa0_at_frequency(series, year, month, frequency);
+            else if (preset == "RSA1") result = kalos::x13_estimated_rsa1_at_frequency(series, year, month, frequency);
+            else if (preset == "RSA2c") result = kalos::x13_estimated_rsa2c_at_frequency(series, year, month, frequency);
             else throw std::invalid_argument("unknown stock X-13 template");
         }
         return estimated_stock_dict(result, error_months);
@@ -887,8 +943,8 @@ PYBIND11_MODULE(_kalos, m) {
         "outlier_span needs exactly two integer endpoints; the two outlier\n"
         "budgets are sign-checked (negative raises ValueError) before the\n"
         "size_t conversion; input is refused as text, binary or\n"
-        "multivariate. Scope envelope: frequency 12, horizons\n"
-        "in months, or negative counts in years (item 21-H.4),\n"
+        "multivariate. Scope envelope: quarterly or monthly frequency, horizons\n"
+        "in periods, or negative counts in years (item 21-H.4),\n"
         "the four decomposition modes, full-span outlier detection, transform\n"
         "function Auto, calendar/user detection deferred (explicit\n"
         "unsupported status); automatic trading-days detection runs the\n"

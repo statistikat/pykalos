@@ -1,19 +1,4 @@
-"""Minimal Python interface to the pinned Kalos C++ engine.
-
-Available operations:
-
-* the raw explicit entries re-exported from the extension module
-  (``convolve``, ``x13_automatic_fit``) - every core contract stays explicit
-  there, nothing is promoted;
-* ``x13_automatic`` - the product entry for the automatic-spec X-13
-  preprocessing pipeline (item 21-H, stage Z), which applies the family
-  product defaults documented on the function. Its boundary input policy
-  (which Python/NumPy types each request slot accepts and what is refused,
-  never coerced) is documented in the ``x13_automatic`` docstring;
-* the fixed-coefficient quarterly/monthly X-13 fit, ``x13_fit``;
-* the TRAMO critical value, seasonality and log/level preprocessing decisions;
-* fixed WK extraction, fitted TRAMO decomposition and ordinary monthly RSA0, RSA1 and RSA3 fitting.
-"""
+"""Python bindings for Kalos seasonal adjustment, SARIMA inference and X-11 filters."""
 from . import _kalos
 from ._estimation import estimate_sarima_fixed
 from ._preparation import prepare_regression, prepare_series
@@ -21,7 +6,49 @@ from ._validation import (
     _TEXT_TYPES, _finite_number, _finite_vector, _fixed_integer,
     _request_flag, _request_float, _request_int, _request_series, _request_span,
 )
-from ._kalos import capabilities, convolve, core_version, x13_automatic_fit
+from ._kalos import capabilities as _native_capabilities, convolve, core_version, x13_automatic_fit
+
+from ._x11 import (
+    x11_filter_spec,
+    x11_musgrave_spec,
+    x11_seasonal_spec,
+    x11_filter,
+    x11_seasonal_process,
+    x11_trend_policy,
+    x11_trend_select,
+    x11_seasonal_plan,
+    x11_msr_table,
+    x11_msr_policy,
+    x11_msr_pilot,
+    x11_msr_select,
+    x11_msr_resolve,
+    x11_seasonal_normalize,
+    x11_initial_additive,
+)
+from ._analysis import (
+    prepare_inputs,
+    arma_parameter_map,
+    arma_decode,
+    arma_identification,
+    arma_objective_setup,
+    fixed_likelihood,
+    regression_likelihood,
+    arma_objective,
+    arma_optimize,
+    arma_information,
+    regression_information,
+    arma_residuals,
+    interpolation_information,
+    prediction_moments,
+    arma_forecasts,
+)
+from ._diagnostics import (
+    monthly_adjusted_seasonality,
+    native_residual_trading_days_tests,
+    tramo_prepare_model,
+    tramo_differencing_decision,
+)
+from ._diagnostics import attach_x13_td, attach_td
 
 __all__ = ["capabilities", "convolve", "core_version", "x13_automatic",
            "x13_automatic_fit", "x13_fit", "x13_estimated", "tramo_critical_value", "tramo_seasonality",
@@ -94,7 +121,7 @@ def _fixed_name(value, field):
 
 def x13_fit(series, *, seasonal, trend_length, variables=(), log=False, frequency=12,
             start_period=1, sigma=None, lower_sigma=1.5, upper_sigma=2.5,
-            msr_policy="jdplus", mode="additive", backcast=0, forecast=0):
+            msr_policy="jdplus", mode="additive", backcast=0, forecast=0, start_year=1):
     """Fit a restricted, fixed-coefficient quarterly or monthly X-13 model.
 
     Supply one seasonal filter name per period and a fixed odd Henderson
@@ -133,6 +160,7 @@ def x13_fit(series, *, seasonal, trend_length, variables=(), log=False, frequenc
         "msr_policy": _fixed_name(msr_policy, "msr_policy"), "mode": _fixed_name(mode, "mode"),
         "backcast": _fixed_integer(backcast, "backcast"), "forecast": _fixed_integer(forecast, "forecast"),
     })
+    attach_x13_td(out, out.get("results"), start_year, start_period, frequency, log)
     out["sigma_policy_provenance"] = policy + (" (default)" if sigma is None else " (explicit)")
     return out
 
@@ -212,8 +240,8 @@ def tramo_residual_trading_days(residuals, *, estimation_start_year, estimation_
         _finite_number(significance, "significance", operation))
 
 
-def x13_estimated(series, *, template="RSA0", start_year, start_month, frequency=12, forecast_error_months=12):
-    """Estimate a stock monthly X-13 model and return fitted components and one year of forecasts.
+def x13_estimated(series, *, template="RSA0", start_year, start_month, frequency=12, forecast_error_months=None):
+    """Estimate a stock monthly or quarterly X-13 model and return fitted components and one year of forecasts.
 
     RSA0 estimates the additive airline model. RSA1 selects the log/level
     transformation and detects stock outliers. RSA2c also selects working
@@ -225,21 +253,27 @@ def x13_estimated(series, *, template="RSA0", start_year, start_month, frequency
     """
     presets = {"RSA0": "RSA0", "RSA1": "RSA1", "RSA2C": "RSA2c"}
     if not isinstance(template, str) or template.upper() not in presets:
-        raise ValueError("x13_estimated supports the monthly RSA0, RSA1 and RSA2c templates")
+        raise ValueError("x13_estimated supports the RSA0, RSA1 and RSA2c templates")
     preset = presets[template.upper()]
-    data, year, month = _calendar_domain(series, start_year, start_month, frequency, "x13_estimated")
-    if not 1 <= month <= 12:
-        raise ValueError("x13_estimated start_month must be between 1 and 12")
+    data = _finite_vector(series, "series", "x13_estimated")
+    year = _fixed_integer(start_year, "start_year", "x13_estimated")
+    month = _fixed_integer(start_month, "start_month", "x13_estimated")
+    frequency = _fixed_integer(frequency, "frequency", "x13_estimated")
+    if frequency not in (4, 12) or not 1 <= month <= frequency or not 1 <= year <= 9999:
+        raise ValueError("x13_estimated requires a valid monthly or quarterly date in years 1 through 9999")
+    if forecast_error_months is None:
+        forecast_error_months = frequency
     error_months = _fixed_integer(forecast_error_months, "forecast_error_months", "x13_estimated")
     if error_months < 0:
         raise ValueError("x13_estimated forecast_error_months must be nonnegative")
-    result = _kalos._x13_estimated(data, year, month, preset, error_months)
+    result = _kalos._x13_estimated(data, year, month, preset, error_months, frequency)
     result["template"] = preset
     if result["status"] == "available":
-        forecast_year, forecast_position = divmod(12 * year + month - 1 + len(data), 12)
+        attach_x13_td(result, result["tables"], year, month, frequency, result.get("log", False))
+        forecast_year, forecast_position = divmod(frequency * year + month - 1 + len(data), frequency)
         result["domain"] = dict(start_year=year, start_month=month, length=len(data))
-        first_residual = 12 * year + month - 1 + result["d"] + 12 * result["bd"]
-        residual_year, residual_position = divmod(first_residual, 12)
+        first_residual = frequency * year + month - 1 + result["d"] + frequency * result["bd"]
+        residual_year, residual_position = divmod(first_residual, frequency)
         result["residuals"].update(start_year=residual_year, start_month=residual_position + 1)
         result["series_forecast_stdev_domain"] = dict(start_year=forecast_year, start_month=forecast_position + 1,
                                                      length=len(result["series_forecast_stdev"]))
@@ -307,7 +341,7 @@ def x13_automatic(series, *, frequency=12, start_year=1970, start_period=1,
     The pinned RegArimaKernel transcription over the qualified stage-Z units:
     log-level decision, differencing/ARMA auto-modelling, outlier rounds, the
     cascade, then the decoder X-11 composition. Input: a complete finite
-    monthly ``series`` (any sequence of numbers) with its calendar position.
+    monthly or quarterly ``series`` (any sequence of numbers) with its calendar position.
 
     Product defaults applied HERE, at the wrapper layer, never in the core:
 
@@ -321,7 +355,7 @@ def x13_automatic(series, *, frequency=12, start_year=1970, start_period=1,
       ``"legacy (explicit)"`` / ``"accurate (explicit)"``.
     * ``_X13_AUTOMATIC_DEFAULTS`` (module scalars, overridable via
       ``**overrides``), the decoder X-11 block (``seasonal=None`` ->
-      twelve monthly ``"msr"`` entries, automatic Henderson ``trend_length=0``)
+      one ``"msr"`` entry per calendar period, automatic Henderson ``trend_length=0``)
       and the ``"undefined"`` decomposition mode (the decoder's
       X11Spec default).
 
@@ -331,7 +365,7 @@ def x13_automatic(series, *, frequency=12, start_year=1970, start_period=1,
     out-of-envelope *request* answers the contract's verbatim core status in
     ``result["status"]`` ("unsupported:<...>" / "failed:<stage>") with
     ``result["available"] = False`` and the provenance echo intact
-    (non-monthly, non-finite input, missing policy on the
+    (unsupported frequency, non-finite input, missing policy on the
     raw entry, deferred calendar/user detection, outlier spans
     narrower than the series, selection-pass refusals). Automatic
     trading-days detection (``automatic_trading_days=True``) runs the
@@ -389,7 +423,7 @@ def x13_automatic(series, *, frequency=12, start_year=1970, start_period=1,
                                 "complete finite series" status.
     ==========================  ==========================================
 
-    Well-formed but unsupported requests (e.g. ``frequency=4``) are NOT
+    Well-formed but unsupported requests (e.g. ``frequency=6``) are NOT
     refused here — they reach the core and keep its documented status
     strings. The default per-month ``seasonal`` allocation happens only
     after the frequency has passed this validation.
@@ -416,7 +450,7 @@ def x13_automatic(series, *, frequency=12, start_year=1970, start_period=1,
             + "; the automatic preprocessing takes no regression inputs "
               "(user-variable detection is deferred to item 21-I)")
     # REVIEW-1: every slot is validated BEFORE any use — the per-month
-    # seasonal default is allocated only for the supported monthly route, and
+    # seasonal default is allocated only for supported frequencies, and
     # no value reaches the request through int()/bool()/float() coercion.
     frequency = _request_int(frequency, "frequency")
     start_year = _request_int(start_year, "start_year")
@@ -456,7 +490,7 @@ def x13_automatic(series, *, frequency=12, start_year=1970, start_period=1,
         if t not in _OUTLIER_TYPE_CODES:
             raise ValueError(f"unknown outlier type: {t!r}; expected one of {sorted(_OUTLIER_TYPE_CODES)}")
     if seasonal is None:
-        seasonal = ["msr"] * 12 if frequency == 12 else []
+        seasonal = ["msr"] * frequency if frequency in (4, 12) else []
     seasonal = [str(s) for s in seasonal]
     for s in seasonal:
         if s not in _SEASONAL_NAMES:
@@ -488,6 +522,16 @@ def x13_automatic(series, *, frequency=12, start_year=1970, start_period=1,
         "use_user_variables": use_user_variables,
     })
     result = x13_automatic_fit(request)
+    attach_x13_td(result, result.get("results"), start_year, start_period, frequency, result["fit"]["log"])
+    if result["status"] == "available":
+        first = frequency * start_year + start_period - 1
+        result["series"] = values
+        result["domain"] = dict(start_year=start_year, start_period=start_period, frequency=frequency, length=len(values))
+        year, period = divmod(first + len(values), frequency)
+        result["forecast_domain"] = dict(start_year=year, start_period=period+1, length=result["effective_forecast"])
+        if "residuals" in result:
+            year, period = divmod(first + result["d"] + frequency * result["bd"], frequency)
+            result["residuals"].update(start_year=year, start_period=period+1)
     result["sigma_policy"] = policy
     result["sigma_policy_provenance"] = (
         "legacy (default)" if sigma is None else f"{policy} (explicit)")
@@ -529,7 +573,7 @@ def seats_extract_wk(series, innovation_variance, *, frequency=12, start_year=19
                      mean_correction=True, forecast=-2, backcast=0, approximation="legacy",
                      method="burman", bias="legacy", xl=0.95, epsphi=2.0, rmod=0.5,
                      smod=0.8, smod_pi=0.8):
-    """Extract dated initial and final WK rows for a fixed monthly SARIMA model.
+    """Extract dated initial and final WK rows for a fixed monthly or quarterly SARIMA model.
 
     Each row carries component, information, one-based start month, start year,
     and owned values. Negative horizons are in years. The core reports its
@@ -551,7 +595,7 @@ def seats_extract_wk(series, innovation_variance, *, frequency=12, start_year=19
 def seats_from_tramo(series, ssq, effective, estimated, *, frequency=12, start_year=1990,
                      start_month=1, d=0, bd=0, phi=(), theta=(), bphi=(), btheta=(),
                      log=False, mean_correction=True, outliers=(), forecast=-2, backcast=0):
-    """Decompose an already fitted monthly TRAMO model and restore its effects.
+    """Decompose an already fitted monthly or quarterly TRAMO model and restore its effects.
 
     Pass the interpolated original-scale observations, fitted residual sum of
     squares, effective observations and number of estimated parameters. Each
@@ -585,38 +629,138 @@ def seats_from_tramo(series, ssq, effective, estimated, *, frequency=12, start_y
 
 def tramoseats_fit(series, *, template="RSA0", frequency=12, start_year=1990, start_month=1,
                    forecast=-2, backcast=0):
-    """Fit RSA0, RSA1, RSA3 or RSAfull to dated complete monthly observations.
+    """Fit RSA0 through RSA5 or RSAfull on monthly or quarterly observations.
 
     RSA0 fits the additive airline with a mean. RSA1 chooses the transformation
     and detects outliers. RSA3 also identifies the SARIMA orders. RSAfull selects
     trading days, leap-year and Easter effects. Each returns
     observed finals, dated component rows and fitted preprocessing residuals.
-    All four report residual tests and original-series forecast errors.
+    The fits report residual tests and original-series forecast errors.
     Horizon counts are periods when nonnegative and years when negative.
     """
-    presets = {"TR0": "RSA0", "RSA0": "RSA0", "TR1": "RSA1", "RSA1": "RSA1", "TR3": "RSA3", "RSA3": "RSA3",
-               "TRFULL": "RSAfull", "RSAFULL": "RSAfull"}
-    if not isinstance(template, str) or template.upper() not in presets:
-        raise ValueError("tramoseats_fit: supported monthly templates are RSA0 (TR0), RSA1 (TR1), RSA3 (TR3) and RSAfull (TRfull)")
+    if not isinstance(template, str):
+        raise TypeError("template must be a string")
+    presets = {prefix + suffix.upper(): "RSA" + suffix for prefix in ("TR", "RSA")
+               for suffix in ("0", "1", "2", "3", "4", "5", "full")}
+    if template.upper() not in presets:
+        raise ValueError("tramoseats_fit: supported templates are RSA0 through RSA5 and RSAfull")
     preset = presets[template.upper()]
     spec = dict(frequency=frequency, start_year=start_year, start_month=start_month,
                 forecast=forecast, backcast=backcast)
     data = _seats_domain(series, spec, "tramoseats_fit")
-    if spec["frequency"] != 12:
-        raise ValueError(f"tramoseats_fit: {preset} requires monthly observations")
-    # The covariance projection takes months. Domain validation checks these
-    # normalized counts against the native integer range before conversion.
-    months = [count if count >= 0 else -12 * count for count in (spec["backcast"], spec["forecast"])]
-    run = {"RSA0": _kalos._tramoseats_rsa0, "RSA1": _kalos._tramoseats_rsa1, "RSA3": _kalos._tramoseats_rsa3,
-           "RSAfull": _kalos._tramoseats_rsafull}[preset]
-    result = run(data, spec["start_year"], spec["start_month"], *months)
-    first_year, first_period = divmod(12 * spec["start_year"] + spec["start_month"] - 1 + len(data), 12)
+    frequency = spec["frequency"]
+    months = [count if count >= 0 else -frequency * count for count in (spec["backcast"], spec["forecast"])]
+    args = (data, spec["start_year"], spec["start_month"], *months)
+    if preset == "RSA0":
+        result = _kalos._tramoseats_rsa0(*args, frequency)
+    else:
+        result = _kalos._tramoseats_automatic(*args, frequency, preset)
+    first_year, first_period = divmod(frequency * spec["start_year"] + spec["start_month"] - 1 + len(data), frequency)
     result["series_forecast_domain"] = dict(start_year=first_year, start_month=first_period + 1, length=months[1])
-    mode = "multiplicative" if result["model"]["log"] else "additive"
+    mode = "multiplicative" if result.get("model", {}).get("log") else "additive"
     result.update(template=preset, method="tramoseats", mode=mode, series=data)
     if result["status"] == "ok":
+        initial = {r["component"]: r for r in result["initial"] if r["information"] == "Value"}
+        if frequency == 12 and "SeasonallyAdjusted" in initial and "Irregular" in initial:
+            sa, irr = initial["SeasonallyAdjusted"], initial["Irregular"]
+            if (sa["start_year"], sa["start_month"]) == (irr["start_year"], irr["start_month"]):
+                attach_td(result, sa["values"], irr["values"], sa["start_year"], sa["start_month"])
         observed = {row["component"]: row["values"] for row in result["merged"] if row["information"] == "Value"}
         for key, component in (("finalSA", "SeasonallyAdjusted"), ("finalTrend", "Trend"),
                                ("finalSeasonal", "Seasonal"), ("finalIrregular", "Irregular")):
             result[key] = observed[component].copy()
     return result
+
+def native_tramo_preprocess(series, template="TR1", **options):
+    """Fit TR1, TR3 or TRfull preprocessing on dated monthly observations."""
+    solvers = {"1": estimate_tramo_tr1, "3": estimate_tramo_tr3, "FULL": estimate_tramo_trfull}
+    name = template.upper()
+    if not name.startswith(("RSA", "TR")) or name.removeprefix("RSA").removeprefix("TR") not in solvers:
+        raise ValueError("expected TR1, TR3 or TRfull")
+    return solvers[name.removeprefix("RSA").removeprefix("TR")](series, **options)
+
+
+native_x13_fit = x13_fit
+def native_x13_fit_automatic(series, transform, automodel, outliers, ami, regression, *,
+                             first_year, start_period, frequency, calendar=False, easter=False,
+                             trading_days=False, user_variables=False, td_clustering=0, mode="additive", **options):
+    """Fit an explicit R-style automatic specification. Outlier spans use zero-based inclusive endpoints."""
+    modules = (
+        (transform, ("aicc",), {"aicc": "aicc_log_correction"}),
+        (automodel, ("max_d", "max_bd", "ub1", "ub2", "cancel", "precision", "models_count", "max_p",
+                     "max_q", "max_bp", "max_bq", "balanced", "mixed", "accept_white_noise", "eps"),
+         {"precision": "differencing_precision", "accept_white_noise": "arma_accept_white_noise", "eps": "arma_eps"}),
+        (ami, ("precision", "mean_precision", "va", "reduce_va", "ljung_box_limit", "check_mu", "accept_airline",
+               "ur_limit"), {}),
+        (regression, ("mean_test_initial", "mean_test_final", "tsig"), {}),
+    )
+    scalars = {}
+    for module, required, names in modules:
+        if set(module) != set(required):
+            raise ValueError(f"expected module fields {', '.join(required)}")
+        scalars.update((names.get(key, key), module[key]) for key in required)
+    required = {"used", "max_round", "max_outliers", "tcrate"}
+    if not required <= outliers.keys() <= required | {"types", "span"}:
+        raise ValueError("invalid outliers specification")
+    return x13_automatic(series, start_year=first_year, start_period=start_period, frequency=frequency,
+        use_calendar_detection=calendar, use_easter_detection=easter, automatic_trading_days=trading_days,
+        use_user_variables=user_variables, td_clustering=td_clustering, mode=mode, outliers=outliers["used"],
+        outlier_types=outliers.get("types", ()), outlier_span=outliers.get("span"),
+        outlier_max_round=outliers["max_round"], outlier_max_outliers=outliers["max_outliers"],
+        tcrate=outliers["tcrate"], **scalars, **options)
+
+native_x13_estimated_fit = x13_estimated
+native_tramoseats_fit = tramoseats_fit
+
+__all__ += [
+    "x11_filter_spec",
+    "x11_musgrave_spec",
+    "x11_seasonal_spec",
+    "x11_filter",
+    "x11_seasonal_process",
+    "x11_trend_policy",
+    "x11_trend_select",
+    "x11_seasonal_plan",
+    "x11_msr_table",
+    "x11_msr_policy",
+    "x11_msr_pilot",
+    "x11_msr_select",
+    "x11_msr_resolve",
+    "x11_seasonal_normalize",
+    "x11_initial_additive",
+    "prepare_inputs",
+    "arma_parameter_map",
+    "arma_decode",
+    "arma_identification",
+    "arma_objective_setup",
+    "fixed_likelihood",
+    "regression_likelihood",
+    "arma_objective",
+    "arma_optimize",
+    "arma_information",
+    "regression_information",
+    "arma_residuals",
+    "interpolation_information",
+    "prediction_moments",
+    "arma_forecasts",
+    "monthly_adjusted_seasonality",
+    "native_residual_trading_days_tests",
+    "tramo_prepare_model",
+    "tramo_differencing_decision",
+    "native_tramo_preprocess",
+    "native_x13_fit",
+    "native_x13_fit_automatic",
+    "native_x13_estimated_fit",
+    "native_tramoseats_fit",
+]
+
+
+def capabilities():
+    """Describe the installed Python workflows, presets and standalone numerical operations."""
+    info = _native_capabilities()
+    info["primitives"] = tuple(dict.fromkeys((*info["primitives"], *(n for n in __all__
+        if n not in ("core_version", "capabilities")))))
+    info["adjusted_seasonality"] = {"frequency": 12, "entry_point": "monthly_adjusted_seasonality"}
+    info["td_tests"] = {"frequency": 12, "entry_point": "native_residual_trading_days_tests"}
+    info["tramo_preprocessing"] = {"frequency": 12, "templates": ("TR1", "TR3", "TRfull")}
+    return info

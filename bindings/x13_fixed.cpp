@@ -9,6 +9,8 @@
 namespace py = pybind11;
 using namespace pybind11::literals;
 
+py::dict selection_record(const kalos::X11SelectionPass&);
+
 namespace {
 kalos::X13VariableClass variable_class(const std::string& value) {
     using C = kalos::X13VariableClass;
@@ -60,7 +62,9 @@ kalos::X13FitRequest read_request(const py::dict& spec) {
     return request;
 }
 
-py::dict fit_result(const kalos::X13FitResult& result) {
+}  // namespace
+
+py::dict x13_fit_tables(const kalos::X13FitResult& result) {
     using namespace pykalos_options;
     py::list seasonal;
     for (const auto filter : result.seasonal) seasonal.append(seasonal_name(filter));
@@ -79,12 +83,11 @@ py::dict fit_result(const kalos::X13FitResult& result) {
         out["preadjustment"] = py::dict(
             "a1"_a=p.a1, "a6"_a=p.a6, "a7"_a=p.a7, "a8"_a=p.a8, "a8t"_a=p.a8t,
             "a8s"_a=p.a8s, "a8i"_a=p.a8i, "a9"_a=p.a9, "a9u"_a=p.a9u,
-            "a9cal"_a=p.a9cal, "a9sa"_a=p.a9sa, "a9ser"_a=p.a9ser, "out"_a=p.out);
+            "a1a"_a=p.a1a, "a1b"_a=p.a1b, "a9cal"_a=p.a9cal, "a9sa"_a=p.a9sa, "a9ser"_a=p.a9ser, "out"_a=p.out);
     }
     const auto& selection = result.selection;
     if (!selection.status.empty()) {
-        out["selection"] = py::dict("status"_a=selection.status, "initial_filters"_a=selection.initial_filters,
-                                    "final_filters"_a=selection.final_filters, "trend_length"_a=selection.final.length);
+        out["selection"] = selection_record(selection);
     }
     if (result.status == "available") {
         out["results"] = py::dict("d10"_a=result.d10, "d11"_a=result.d11, "d12"_a=result.d12,
@@ -92,6 +95,8 @@ py::dict fit_result(const kalos::X13FitResult& result) {
         const auto& f = result.finals;
         out["finals"] = py::dict("d11final"_a=f.d11final, "d12final"_a=f.d12final,
                                  "d13final"_a=f.d13final, "d16"_a=f.d16, "d18"_a=f.d18,
+                                 "d11a"_a=f.d11a, "d12a"_a=f.d12a, "d16a"_a=f.d16a, "d18a"_a=f.d18a,
+                                 "d11b"_a=f.d11b, "d12b"_a=f.d12b, "d16b"_a=f.d16b, "d18b"_a=f.d18b,
                                  "e1"_a=f.e1, "e2"_a=f.e2, "e3"_a=f.e3, "e11"_a=f.e11);
         out["finalSA"] = result.finalSA;
         out["finalTrend"] = result.finalTrend;
@@ -99,7 +104,6 @@ py::dict fit_result(const kalos::X13FitResult& result) {
     }
     return out;
 }
-}  // namespace
 
 void bind_restricted_x13(py::module_& module) {
     module.def("_x13_fixed", [](const py::dict& normalized) {
@@ -109,6 +113,6 @@ void bind_restricted_x13(py::module_& module) {
             py::gil_scoped_release release;
             result = kalos::x13_fit(request);
         }
-        return fit_result(result);
+        return x13_fit_tables(result);
     });
 }

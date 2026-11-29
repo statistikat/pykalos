@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Matched the Kalos pin in rkalos 0.1.0.9051. Added monthly RSA2, RSA4 and RSA5, all quarterly stock presets, SARIMA inference and prediction, individual X-11 stages, and seasonal-adjustment diagnostics.
+
 - Added the fixed-coefficient quarterly/monthly `x13_fit` route with fixed X-11 filters and zero horizons.
 
 - Added `tramo_critical_value`, `tramo_seasonality` and `tramo_transform_decision` for the qualified monthly TRAMO preprocessing stages.

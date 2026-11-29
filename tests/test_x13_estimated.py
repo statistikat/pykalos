@@ -50,8 +50,9 @@ class StockX13(unittest.TestCase):
                     y, m, _ = map(int, ref[1].strip("()").split("-"))
                     self.assertEqual(actual["position"], 12 * (y - year) + m - month)
                 selection = records["selected"]
-                self.assertEqual(fit["selection"], dict(d7_henderson=int(selection[1]), final_henderson=int(selection[2]),
-                                                       msr_filter=int(selection[3][3:])))
+                expected_selection = dict(d7_henderson=int(selection[1]), final_henderson=int(selection[2]),
+                                          msr_filter=int(selection[3][3:]))
+                self.assertEqual({key: fit["selection"][key] for key in expected_selection}, expected_selection)
                 self.assertEqual(fit["effective_observations"], int(records["likelihood"][0]))
                 effective, estimated, ll, ssq = records["likelihood"]
                 self.assertEqual(fit["likelihood"], dict(effective=int(effective), estimated=int(estimated),
@@ -125,6 +126,6 @@ class StockX13(unittest.TestCase):
         self.assertEqual(capability["templates"], ("RSA0", "RSA1", "RSA2c"))
         self.assertEqual((capability["frequency"], capability["forecast_months"]), (12, 12))
         base = dict(series=[1.] * 60, start_year=2000, start_month=1)
-        for change in ({"forecast_error_months": -1}, {"template": "RSA5c"}, {"frequency": 4}, {"start_month": 13}, {"series": [float("nan")]}):
+        for change in ({"forecast_error_months": -1}, {"template": "RSA5c"}, {"frequency": 6}, {"start_month": 13}, {"series": [float("nan")]}):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 pykalos.x13_estimated(**(base | change))

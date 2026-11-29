@@ -85,7 +85,7 @@ class FixedFitTest(unittest.TestCase):
                     self.assertEqual(result["selection"]["trend_length"], spec["trend_length"])
                     actual = {**result["preadjustment"], **result["results"], **result["finals"]}
                     self.assertEqual(len(expected), 27)
-                    self.assertEqual(set(actual), set(expected))
+                    self.assertEqual(set(actual), set(expected) | {"a1a", "a1b"} | {f"d{n}{suffix}" for n in (11, 12, 16, 18) for suffix in ("a", "b")})
                     for table, reference in expected.items():
                         values = actual[table]
                         self.assertEqual(len(values), len(reference))

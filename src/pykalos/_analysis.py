@@ -1,0 +1,199 @@
+"""SARIMA likelihood, inference and prediction on dated, owned observations."""
+import math
+from . import _kalos
+from ._preparation import prepare_series, prepare_regression, _ordered
+from ._validation import _finite_number
+
+_BLOCKS = ("ar", "ma", "seasonal_ar", "seasonal_ma")
+
+
+def prepare_inputs(series, *, start=(1970, 1), frequency=12, transformation="none",
+                   regressors=(), coefficients=(), estimation_start=None, estimation_end=None,
+                   d=0, seasonal_d=0, mean=0., include_mean=False, include_drift=False,
+                   forecast_horizon=0, backcast_horizon=0):
+    """Align dated regressors, select the estimation span, and transform observed data.
+
+    Dates are (year, one-based period). None or NaN marks a missing observation.
+    Regressors and coefficient specifications follow prepare_regression().
+    """
+    data = list(_ordered(series, "series", "prepare_inputs"))
+    prepared = prepare_regression(len(data), start=start, frequency=frequency, regressors=regressors,
+        coefficients=coefficients, estimation_start=estimation_start, estimation_end=estimation_end,
+        d=d, seasonal_d=seasonal_d, mean=mean, include_mean=include_mean, include_drift=include_drift,
+        forecast=forecast_horizon, backcast=backcast_horizon)
+    offset = prepared["source_offset"]
+    window = data[offset:offset + prepared["observed"]["length"]]
+    mask = [x is None or math.isnan(x) for x in window]
+    transformed = prepare_series([0. if missing else x for x, missing in zip(window, mask)],
+        missing=mask, transformation=transformation, degree=d + frequency * seasonal_d, source_offset=offset)
+    return dict(prepared, **transformed, original=window, transformation=transformation,
+                frequency=frequency, d=d, seasonal_d=seasonal_d, mean=mean,
+                forecast_horizon=forecast_horizon, backcast_horizon=backcast_horizon)
+
+
+def arma_parameter_map(ar=(), ma=(), seasonal_ar=(), seasonal_ma=(), *, initial=None, reflection_margin=1e-8):
+    """Build fixed/free blocks. Use None for a free parameter and initial for its starting value."""
+    initial = {} if initial is None else dict(initial)
+    if initial.keys() - set(_BLOCKS):
+        raise ValueError("unknown initial parameter block")
+    starts, flags = [], []
+    for name, block in zip(_BLOCKS, (ar, ma, seasonal_ar, seasonal_ma)):
+        values = list(block)
+        fixed = [x is not None for x in values]
+        default = [0. if x is None else x for x in values]
+        start = [_finite_number(v, name, "arma_parameter_map") for v in initial.get(name, default)]
+        if len(start) != len(values) or any(f and v != x for f, v, x in zip(fixed, start, values)):
+            raise ValueError(f"initial {name} must match the block length and fixed values")
+        starts.append(start)
+        flags.append(fixed)
+    mapping = _kalos._ArmaParameterMap(starts, flags, reflection_margin)
+    return dict(initial=starts, fixed=flags, reflection_margin=reflection_margin,
+                initial_coordinates=mapping.initial_coordinates, modes=mapping.modes)
+
+
+def _map(parameters):
+    return _kalos._ArmaParameterMap(parameters["initial"], parameters["fixed"], parameters["reflection_margin"])
+
+
+def _coordinates(obj, coordinates):
+    return obj["initial_coordinates"] if coordinates is None else coordinates
+
+
+def arma_decode(parameters, coordinates=None):
+    result = _map(parameters).decode(_coordinates(parameters, coordinates))
+    for field in ("coefficients", "reflections"):
+        result[field] = dict(zip(_BLOCKS, result[field]))
+    return result
+
+
+def arma_identification(parameters, period, coordinates=None, *, rank_tolerance=1e-10, near_tolerance=1e-4):
+    return _map(parameters).identify(_coordinates(parameters, coordinates), period, rank_tolerance, near_tolerance)
+
+
+def arma_objective_setup(series, *, ar=(), ma=(), seasonal_ar=(), seasonal_ma=(), initial=None,
+                         reflection_margin=1e-8, rank_tolerance=1e-10, **input_options):
+    """Prepare a reusable concentrated SARIMA objective, including its forecast regressor context."""
+    rank_tolerance = _finite_number(rank_tolerance, "rank_tolerance", "arma_objective_setup")
+    if not 0 < rank_tolerance < 1:
+        raise ValueError("rank_tolerance must be strictly between zero and one")
+    parameters = arma_parameter_map(ar, ma, seasonal_ar, seasonal_ma, initial=initial,
+                                    reflection_margin=reflection_margin)
+    inputs = prepare_inputs(series, **input_options)
+    period = inputs["frequency"]
+    ar_order, ma_order, sar_order, sma_order = map(len, parameters["initial"])
+    states = max(ar_order + period * sar_order, 1 + ma_order + period * sma_order)
+    if states > 16 or states + inputs["d"] + period * inputs["seasonal_d"] > 32:
+        raise ValueError("objective exceeds the 16 stationary or 32 total state limit")
+    return dict(inputs, **parameters, rank_tolerance=rank_tolerance)
+
+
+def _likelihood(series, variance, options, kernel):
+    blocks = [[_finite_number(x, name, "likelihood") for x in options.pop(name, ())] for name in _BLOCKS]
+    tolerance = _finite_number(options.pop("rank_tolerance", 1e-10), "rank_tolerance", "likelihood")
+    problem = prepare_inputs(series, **options)
+    problem["rank_tolerance"] = tolerance
+    out = kernel(problem, blocks, variance)
+    out["adjusted_fixed"] = out["fixed_log_likelihood"] + problem["log_jacobian"]
+    out["adjusted_profiled"] = out["profiled_log_likelihood"] + problem["log_jacobian"]
+    out["log_jacobian"] = problem["log_jacobian"]
+    out["domain"] = problem["observed"]
+    return out
+
+
+def fixed_likelihood(series, *, variance=1., **options):
+    """Evaluate fixed SARIMA coefficients and return the exact innovations and likelihood."""
+    if any(key in options for key in ("regressors", "coefficients", "include_mean", "include_drift")):
+        raise TypeError("use regression_likelihood for a regression design")
+    return _likelihood(series, variance, options, _kalos._fixed_likelihood)
+
+
+def regression_likelihood(series, *, variance=1., **options):
+    """Estimate free regression coefficients conditional on fixed SARIMA parameters."""
+    return _likelihood(series, variance, options, _kalos._regression_likelihood)
+
+
+def arma_objective(objective, coordinates=None):
+    return _kalos._arma_objective(objective, _coordinates(objective, coordinates))
+
+
+def arma_optimize(objective, coordinates=None, *, control=None):
+    return _kalos._arma_optimize(objective, _coordinates(objective, coordinates), control or {})
+
+
+def arma_information(objective, coordinates=None, *, control=None, method="profile_ml",
+                     covariance="accurate", legacy_state=None):
+    return _kalos._arma_information(objective, _coordinates(objective, coordinates), control or {},
+                                    method, covariance, legacy_state)
+
+
+def regression_information(objective, coordinates=None, *, control=None, method="conditional_residual_df",
+                           arma_method="profile_ml", covariance="accurate", legacy_state=None):
+    if method == "conditional_residual_df":
+        fit = arma_information(objective, coordinates, control=control, method=arma_method,
+                               covariance=covariance, legacy_state=legacy_state)
+        return fit["conditional_regression"]
+    if method != "joint_profile_ml" or covariance != "accurate" or arma_method != "profile_ml" or legacy_state is not None:
+        raise ValueError("joint information requires accurate profile ML covariance")
+    return _kalos._joint_regression_information(objective, _coordinates(objective, coordinates), control or {})
+
+
+def arma_residuals(objective, coordinates=None, *, scale="ml", reporting="accurate"):
+    if reporting not in ("accurate", "legacy"):
+        raise ValueError("unknown residual reporting mode")
+    return _kalos._arma_residuals(objective, _coordinates(objective, coordinates), scale,
+                                  reporting == "legacy", objective["transformation"] == "log")
+
+
+def _delta(method, scale, control):
+    if method == "conditional" and not control:
+        return False
+    if method == "delta_profile_ml" and scale == "ml":
+        return True
+    raise ValueError("conditional uncertainty uses no derivative controls; delta_profile_ml requires ML scale")
+
+
+def interpolation_information(objective, coordinates=None, *, scale="ml", method="conditional", control=None):
+    out = _kalos._interpolation_information(objective, _coordinates(objective, coordinates), scale,
+                                             _delta(method, scale, control), control or {})
+    completed = out["fit"]["complete"]
+    rows, points = completed["missing_rows"], completed["interpolated"]
+    out.update(rows=rows, points=points, original=list(objective["original"]))
+    covariance = out.get("propagated", out)["covariance"]
+    if covariance is not None:
+        out["original_moments"] = prediction_moments(points, covariance, objective["transformation"])
+    for row, point in zip(rows, points):
+        try:
+            out["original"][row] = math.exp(point) if objective["transformation"] == "log" else point
+        except OverflowError:
+            out["original"][row] = math.nan
+    return out
+
+
+def prediction_moments(location, covariance, transformation="none"):
+    if transformation not in ("log", "none"):
+        raise ValueError("transformation must be log or none")
+    return _kalos._prediction_moments(location, covariance, transformation == "log")
+
+
+def arma_forecasts(objective, coordinates=None, *, forecast_horizon=None, backcast_horizon=None,
+                   forecast_error_horizon=None, backcast_error_horizon=None, scale="ml", method="conditional", control=None):
+    """Predict into the prepared regressor span. Points and covariance are ordered backcasts first."""
+    old_b, old_f = objective["backcast_horizon"], objective["forecast_horizon"]
+    b = old_b if backcast_horizon is None else backcast_horizon
+    f = old_f if forecast_horizon is None else forecast_horizon
+    be = b if backcast_error_horizon is None else backcast_error_horizon
+    fe = f if forecast_error_horizon is None else forecast_error_horizon
+    if not (0 <= be <= b <= old_b and 0 <= fe <= f <= old_f):
+        raise ValueError("prediction horizons exceed the prepared domain or error horizons exceed point horizons")
+    start = old_b - b
+    stop = old_b + len(objective["values"]) + f
+    context = dict(objective["design"], columns=[v[start:stop] for v in objective["columns"]])
+    out = _kalos._forecast_information(objective, _coordinates(objective, coordinates), scale,
+                                       _delta(method, scale, control), control or {}, context, b, f)
+    propagated = out.get("propagated", out)
+    points, covariance = out["points"], propagated["covariance"]
+    if covariance is not None:
+        out["original_moments"] = prediction_moments(points, covariance, objective["transformation"])
+    errors = propagated["standard_errors"]
+    out.update(backcasts=points[:b], forecasts=points[b:], backcast_errors=errors[b-be:b], forecast_errors=errors[b:b+fe])
+    return out

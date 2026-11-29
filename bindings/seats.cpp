@@ -32,23 +32,25 @@ py::dict extraction(const kalos::seats_extract_wk_result& wk) {
 py::dict decomposition(const kalos::tramo_seats_pipeline_result& output) {
     auto result = extraction(output.extraction);
     result["merged"] = components(output.finals);
+    result["effective_backcast"] = output.effective_backcast;
+    result["effective_forecast"] = output.effective_forecast;
     return result;
 }
 
 py::dict residuals(int year, int month, const std::vector<double>& values, double standard_error,
-                   int arma_parameters) {
+                   int arma_parameters, int frequency = 12) {
     kalos::LjungBoxTest lb;
     std::optional<kalos::ResidualNormalityTest> normality;
     {
         py::gil_scoped_release release;
-        lb = kalos::monthly_tramo_residual_ljung_box(values, arma_parameters);
+        lb = kalos::tramo_residual_ljung_box(values, arma_parameters, frequency == 4 ? 16 : 24);
         normality = kalos::tramo_residual_normality(values);
     }
     py::object dh = py::none();
     if (normality) dh = py::dict("value"_a=normality->value, "pvalue"_a=normality->p, "df"_a=normality->df);
     return py::dict("start_year"_a=year, "start_month"_a=month, "tsres"_a=values,
                     "ser"_a=standard_error, "doornikhansen"_a=dh,
-                    "lb"_a=py::dict("value"_a=lb.value, "pvalue"_a=lb.p, "df"_a=lb.df, "lags"_a=24));
+                    "lb"_a=py::dict("value"_a=lb.value, "pvalue"_a=lb.p, "df"_a=lb.df, "lags"_a=(frequency == 4 ? 16 : 24)));
 }
 
 py::dict calendar(const kalos::TramoFittedCalendar& fitted, py::list& variables) {
@@ -111,10 +113,10 @@ py::dict preprocessing(const kalos::TramoFitResult& fit, bool include_calendar) 
                                     "adjusted_log_likelihood"_a=fit.ls_all, "ssq"_a=fit.ls_ssq,
                                     "effective"_a=fit.ls_eff, "estimated"_a=fit.ls_npar);
     const auto& b = fit.builder;
-    const auto start = kalos::TimeDomain(b.domain_year, b.domain_position + 1, 12, b.domain_length)
+    const auto start = kalos::TimeDomain(b.domain_year, b.domain_position + 1, b.annual_frequency, b.domain_length)
                            .at(b.domain_length - fit.ls_eff);
     const double ser = kalos::tramo_residual_standard_error(fit.ls_ssq, fit.ls_eff, fit.ls_npar);
-    result["residuals"] = residuals(start.first, start.second, fit.full_residuals, ser, o.p + o.q + o.bp + o.bq);
+    result["residuals"] = residuals(start.first, start.second, fit.full_residuals, ser, o.p + o.q + o.bp + o.bq, b.annual_frequency);
     return result;
 }
 
@@ -122,8 +124,9 @@ kalos::tramo_seats_model_request model(std::vector<double> series, const py::dic
     kalos::tramo_seats_model_request request;
     request.series = std::move(series);
     request.frequency = request.period = spec["frequency"].cast<int>();
+    if (request.frequency != 4 && request.frequency != 12) throw py::value_error("expected quarterly or monthly data");
     request.start_year = spec["start_year"].cast<int>();
-    request.start_month = spec["start_month"].cast<int>();
+    request.start_month = (spec["start_month"].cast<int>() - 1) * (12 / request.frequency) + 1;
     request.d = spec["d"].cast<int>();
     request.bd = spec["bd"].cast<int>();
     request.log = spec["log"].cast<bool>();
@@ -181,7 +184,7 @@ void bind_seats(py::module_& module) {
         auto& builder = fit.builder;
         builder.annual_frequency = request.frequency;
         builder.domain_year = builder.estimation_year = request.start_year;
-        builder.domain_position = builder.estimation_position = request.start_month - 1;
+        builder.domain_position = builder.estimation_position = spec["start_month"].cast<int>() - 1;
         builder.domain_length = builder.estimation_length = static_cast<int>(request.series.size());
         builder.interpolated = std::move(request.series);
         fit.orders.d = request.d;
@@ -214,54 +217,66 @@ void bind_seats(py::module_& module) {
         }
         return decomposition(result);
     });
-    auto bind_automatic = [&](const char* name, auto fit, auto forecast_errors, bool include_calendar = false) {
-        module.def(name, [fit, forecast_errors, include_calendar](const std::vector<double>& series, int year, int month,
-                                        int backcast, int forecast) {
-            kalos::tramo_seats_automatic_result output;
-            kalos::tramo_tr0_forecast_errors_result errors;
-            {
-                py::gil_scoped_release release;
-                output = fit(series, year, month, backcast, forecast);
-                errors = forecast_errors(output.preprocessing, forecast);
-            }
-            auto result = preprocessing(output.preprocessing, include_calendar);
-            result["series_forecast_stdev_status"] = errors.status;
-            result["series_forecast_stdev"] = errors.standard_errors;
-            result["preprocessing_status"] = result["status"];
-            result.attr("update")(decomposition(output.decomposition));
-            result["model_changed"] = output.decomposition.extraction.model_changed;
-            result["diagnostics"] = pykalos_diagnostics::seasonality(kalos::seats_si_seasonality(
-                output.decomposition.extraction.final_components(), 12, output.preprocessing.log));
-            if (include_calendar) {
-                result["calendar_effect_forecast"] = py::list();
-                for (const auto& row : output.decomposition.finals) {
-                    if (row.component != kalos::seats_component::series ||
-                        (row.information != kalos::seats_information::value &&
-                         row.information != kalos::seats_information::forecast)) continue;
-                    if (row.start_year < std::numeric_limits<int>::min() || row.start_year > std::numeric_limits<int>::max())
-                        throw std::out_of_range("RSAfull calendar year exceeds the native range");
-                    const kalos::calendar_domain domain{static_cast<int>(row.start_year), row.start_month, 12,
-                                                       static_cast<int>(row.values.size())};
-                    const auto& model = output.preprocessing;
-                    auto effects = kalos::tramo_stock_calendar_effect_original_scale(model.calendar, domain, model.log);
-                    const char* key = row.information == kalos::seats_information::value ?
-                        "calendar_effect" : "calendar_effect_forecast";
-                    result[key] = std::move(effects);
+    module.def("_tramoseats_automatic", [](const std::vector<double>& series, int year, int month,
+            int backcast, int forecast, int frequency, const std::string& preset) {
+        const bool include_calendar = preset != "RSA1" && preset != "RSA3";
+        kalos::tramo_seats_automatic_result output;
+        kalos::tramo_tr0_forecast_errors_result errors;
+        {
+            py::gil_scoped_release release;
+            if (preset == "RSA3") {
+                output = kalos::run_tramo_seats_rsa3_at_frequency(series, year, month, backcast, forecast, frequency);
+                errors = kalos::tramo_tr3_forecast_errors(output.preprocessing, forecast);
+
+            } else if (preset == "RSA1") {
+                output = kalos::run_tramo_seats_rsa1_at_frequency(series, year, month, backcast, forecast, frequency);
+                errors = kalos::tramo_tr1_forecast_errors(output.preprocessing, forecast);
+            } else {
+                if (preset == "RSAfull") {
+                    output = kalos::run_tramo_seats_rsafull_at_frequency(series, year, month, backcast, forecast, frequency);
+                } else if (preset == "RSA2" || preset == "RSA4" || preset == "RSA5") {
+                    output.preprocessing = kalos::estimate_tramo_tested_calendar(series, year, month, "TR" + preset.substr(3), frequency);
+                    output.decomposition = kalos::run_tramo_seats_pipeline(output.preprocessing, backcast, forecast);
+                } else {
+                    throw std::invalid_argument("unknown TRAMO/SEATS template");
                 }
+                errors = kalos::tramo_selected_forecast_errors(output.preprocessing, forecast);
             }
-            return result;
-        });
-    };
-    bind_automatic("_tramoseats_rsa1", kalos::run_tramo_seats_rsa1, kalos::tramo_tr1_forecast_errors);
-    bind_automatic("_tramoseats_rsa3", kalos::run_tramo_seats_rsa3, kalos::tramo_tr3_forecast_errors);
-    bind_automatic("_tramoseats_rsafull", kalos::run_tramo_seats_rsafull, kalos::tramo_selected_forecast_errors, true);
+        }
+        auto result = preprocessing(output.preprocessing, include_calendar);
+        result["series_forecast_stdev_status"] = errors.status;
+        result["series_forecast_stdev"] = errors.standard_errors;
+        result["preprocessing_status"] = result["status"];
+        result.attr("update")(decomposition(output.decomposition));
+        result["model_changed"] = output.decomposition.extraction.model_changed;
+        result["diagnostics"] = pykalos_diagnostics::seasonality(kalos::seats_si_seasonality(
+            output.decomposition.extraction.final_components(), frequency, output.preprocessing.log));
+        if (include_calendar) {
+            result["calendar_effect_forecast"] = py::list();
+            for (const auto& row : output.decomposition.finals) {
+                if (row.component != kalos::seats_component::series ||
+                    (row.information != kalos::seats_information::value &&
+                     row.information != kalos::seats_information::forecast)) continue;
+                if (row.start_year < std::numeric_limits<int>::min() || row.start_year > std::numeric_limits<int>::max())
+                    throw std::out_of_range("RSAfull calendar year exceeds the native range");
+                const kalos::calendar_domain domain{static_cast<int>(row.start_year), row.start_month, frequency,
+                                                   static_cast<int>(row.values.size())};
+                const auto& model = output.preprocessing;
+                auto effects = kalos::tramo_stock_calendar_effect_original_scale(model.calendar, domain, model.log);
+                const char* key = row.information == kalos::seats_information::value ?
+                    "calendar_effect" : "calendar_effect_forecast";
+                result[key] = std::move(effects);
+            }
+        }
+        return result;
+    });
     module.def("_tramoseats_rsa0", [](const std::vector<double>& series, int year, int month,
-                                      int backcast, int forecast) {
+                                      int backcast, int forecast, int frequency) {
         kalos::tramo_seats_rsa0_result output;
         kalos::tramo_tr0_forecast_errors_result errors;
         {
             py::gil_scoped_release release;
-            output = kalos::run_tramo_seats_rsa0(series, year, month, backcast, forecast);
+            output = kalos::run_tramo_seats_rsa0_at_frequency(series, year, month, backcast, forecast, frequency);
             errors = kalos::tramo_tr0_forecast_errors(output.preprocessing, forecast);
         }
         auto result = decomposition(output.decomposition);
@@ -270,9 +285,9 @@ void bind_seats(py::module_& module) {
         const auto& fit = output.preprocessing;
         const auto& model = fit.model;
         result["diagnostics"] = pykalos_diagnostics::seasonality(kalos::seats_si_seasonality(
-            output.decomposition.extraction.final_components(), 12, model.log));
+            output.decomposition.extraction.final_components(), frequency, model.log));
         const auto& observed = fit.residuals;
-        result["residuals"] = residuals(observed.start_year, observed.start_month, observed.values, observed.standard_error, 2);
+        result["residuals"] = residuals(observed.start_year, observed.start_month, observed.values, observed.standard_error, 2, frequency);
         result["model"] = py::dict(
             "orders"_a=py::dict("p"_a=model.phi.size(), "d"_a=model.d, "q"_a=model.theta.size(),
                                 "bp"_a=model.bphi.size(), "bd"_a=model.bd, "bq"_a=model.btheta.size()),

@@ -65,7 +65,7 @@ class SeatsOracle(unittest.TestCase):
             inputs[row["id"]].append(row["line"])
         for row in csv_records("model-facts.csv"):
             facts[row["id"], row["key"]].append(row["value"])
-        refusals = dict(x_quarterly="D11", x_var0="innovation variance 0",
+        refusals = dict(x_var0="innovation variance 0",
                         x_kalman="KalmanSmoother", x_kalman_wn="KalmanSmoother")
         cases = csv_records("cases.csv")
         rows = points = 0
@@ -105,7 +105,7 @@ class SeatsOracle(unittest.TestCase):
                         self.assertEqual(bits(row["values"]), bits(list(map(float, tokens[8:]))))
                         rows += 1
                         points += len(row["values"])
-        self.assertEqual((len(cases), rows, points), (36, 1095, 58020))
+        self.assertEqual((len(cases), rows, points), (36, 1135, 59908))
 
     def test_fitted_tramo(self):
         fitted = dict(grouped_records("bridge.txt"))
