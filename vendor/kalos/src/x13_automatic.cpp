@@ -7,7 +7,7 @@
 // notes SECTION 12) composed on the qualified stage-Z units: the 21-B
 // decide_transformation, the 21-G run_mean_controller /
 // run_regression_variable_tests / final_mean_rule_adds_mean, the 21-C
-// detect_outliers with the sweep-qualified callback recipe, the 21-F
+// detect_outliers with the GLS refit callbacks, the 21-F
 // refine_arma_model, the slice-1 model_controller_accept accept machine, the
 // seven-filter pass2 gate with checkUnitRoots/checkMA/redoEstimation/
 // lastSolution, and the FinalEstimator cascade on final_estimator_test over
@@ -18,25 +18,13 @@
 // change; the two file-local helpers below are verbatim copies of its
 // pinned stages).
 //
-// Implementation-actual deltas from the contract sketch are recorded in the
-// contract's "Implementation-actual deltas at landing" section: the G3
-// LS -> Trend resolution, the row-3 sweep recipe (Multiple + Bfgs, not the
-// sketch's PinnedLM + HannanRissanen), the fresh-detection ODM adapter (the
-// 21-C unit carries no addOutlier seeding), the design-row cascade deviance
-// mapping (the concentrated RegressionLikelihood deviance under the 21-H.0
-// ARMA-parameter stencil - the bit-pinned deviances machine covers only the
-// design-free domain), the accept-refresh chain tags, and the JVM
-// differenced-model estimation surface: all driver-side estimations and
-// likelihood profiles run on the RegArmaModel.of surface (the filtered
-// response, the Griffies mean column of raw ones first, the filtered outlier
-// columns, spec_d/spec_bd carrying the differencing - probe
-// jdprobe/item21h1_meantrial.jsh against the current jar), while the 21-C
-// outlier machine keeps its sweep-qualified raw-domain surface with a
-// mean-free base (the JVM Griffies mean is inexpressible there, recorded per
-// entry with the "mean on: excluded from the ODM base (delta)" note).
+// The outlier driver scans the original series domain. Its refits use the
+// differenced response and design, with the same Hannan-Rissanen initialization
+// and single GLS Levenberg-Marquardt fit as the JVM outlier module.
 
 #include "kalos/detail/x13_effective_mode.hpp"
 #include "kalos/x13_automatic.hpp"
+#include "outlier_detail.hpp"
 #include "sarima_forecast_uncertainty.hpp"
 #include "tramo_airline_forecast.hpp"
 
@@ -45,13 +33,15 @@
 #include "kalos/calendar_generation.hpp"
 
 #include "kalos/detail/ssq_deviances.hpp"
-#include "kalos/arma_optimizer.hpp"
+#include "kalos/hannan_rissanen.hpp"
 #include "kalos/final_information.hpp"
 #include "kalos/linear_algebra.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <deque>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -121,27 +111,6 @@ std::vector<double> jvm_ar_ascending(const std::vector<double>& arK) {
     out[i + 1] = -arK[i];
   }
   return out;
-}
-
-// SarimaModel.getSeasonalAR().asPolynomial() over B (ascending):
-// prod_j (1 - sarK_j B^{(j+1) P}).
-std::vector<double> jvm_seasonal_ar_ascending(const std::vector<double>& sarK,
-                                              int period) {
-  std::vector<double> poly{1.};
-  for (std::size_t j = 0; j < sarK.size(); ++j) {
-    std::vector<double> factor((j + 1) * static_cast<std::size_t>(period) + 1,
-                               0.);
-    factor[0] = 1.;
-    factor[(j + 1) * static_cast<std::size_t>(period)] = -sarK[j];
-    std::vector<double> next(poly.size() + factor.size() - 1, 0.);
-    for (std::size_t i = 0; i < poly.size(); ++i) {
-      for (std::size_t k = 0; k < factor.size(); ++k) {
-        next[i + k] += poly[i] * factor[k];
-      }
-    }
-    poly = std::move(next);
-  }
-  return poly;
 }
 
 // Polynomial.mirror(): the reversed coefficient sequence (ascending input,
@@ -244,6 +213,98 @@ struct Estimation {
   std::array<std::vector<double>, 4> coefficients;  // [ar, ma, sar, sma]
   std::string status;
   double log_likelihood = 0.;
+};
+
+// Cold outlier refits always use the same controls, frequency, zero initial
+// ARMA values and free-regressor policy for the lifetime of this pipeline.
+// The transformed response, orders and ordered design can
+// change between calls. Compare their double storage exactly, including -0.
+class OutlierWorkCache {
+ public:
+  void prepare(const SarimaEstimationRequest& base) {
+    const auto& response = base.series.values;
+    if (response.size() > max_values) {
+      refits_.clear();
+      scans_.clear();
+      response_.clear();
+      saved_values_ = 0;
+      return;
+    }
+    const auto shape = std::array{
+        base.blocks[0].initial.size(), base.blocks[1].initial.size(),
+        base.blocks[2].initial.size(), base.blocks[3].initial.size(),
+        static_cast<std::size_t>(base.d), static_cast<std::size_t>(base.seasonal_d)};
+    if (shape == shape_ && same_values(response_, response)) return;
+
+    refits_.clear();
+    scans_.clear();
+    response_ = response;
+    saved_values_ = response_.size();
+    shape_ = shape;
+  }
+
+  const OutlierEstimation* find(const RegressionDesign& design) const {
+    for (const auto& entry : refits_) {
+      if (same_values(entry.design, design.values)) return &entry.fit;
+    }
+    return nullptr;
+  }
+
+  void remember(const RegressionDesign& design, const OutlierEstimation& fit) {
+    const auto count = design.values.size();
+    if (!fit.available || response_.empty() || count > max_values - response_.size()) return;
+    while (refits_.size() == max_entries || count > max_values - saved_values_) {
+      saved_values_ -= refits_.front().design.size();
+      refits_.pop_front();
+    }
+    refits_.push_back({design.values, fit});
+    saved_values_ += count;
+  }
+
+  OutlierScanResult scan(const OutlierScanRequest& request, const Interrupt& interrupt) {
+    // Factory order, rate and the full-series scan span belong to the fit.
+    // The critical value is applied by the caller after this scan.
+    for (const auto& entry : scans_) {
+      if (entry.excluded == request.excluded &&
+          same_values(entry.design, request.design.values) &&
+          std::equal(entry.arma.begin(), entry.arma.end(), request.arma.begin(), same_values)) {
+        if (interrupt) interrupt();
+        return entry.result;
+      }
+    }
+    auto result = scan_outlier_candidates(request, interrupt);
+    const auto values = request.design.values.size() + result.t_table.size() +
+        result.coefficient_table.size();
+    if (result.available && !response_.empty() && values <= max_values / max_entries) {
+      if (scans_.size() == max_entries) scans_.pop_front();
+      scans_.push_back({request.design.values, request.arma, request.excluded, result});
+    }
+    return result;
+  }
+
+ private:
+  static constexpr std::size_t max_entries = 8;
+  static constexpr std::size_t max_values = 256 * 1024 / sizeof(double);
+  struct Refit {
+    std::vector<double> design;
+    OutlierEstimation fit;
+  };
+  struct Scan {
+    std::vector<double> design;
+    std::array<std::vector<double>, 4> arma;
+    std::vector<std::uint8_t> excluded;
+    OutlierScanResult result;
+  };
+  static bool same_values(const std::vector<double>& a, const std::vector<double>& b) {
+    return a.size() == b.size() && (a.empty() ||
+        std::memcmp(a.data(), b.data(), a.size() * sizeof(double)) == 0);
+  }
+
+  std::vector<double> response_;
+  std::array<std::size_t, 6> shape_{};
+  std::size_t saved_values_ = 0;
+  std::deque<Refit> refits_;
+  std::deque<Scan> scans_;
 };
 
 struct Description {
@@ -373,14 +434,11 @@ class AutomaticPipeline {
       stage_ = "outliers";
       const bool changed =
           process_outliers(curva_, 0, "outliers0", nullptr);
-      // calc offsets 137-189: a Changed outliers0 jumps past the initial
-      // regression test entirely (if_acmpne 190 against the Changed constant
-      // pre-loaded at 143); only an Unchanged run estimates (if needed) and
-      // fires regressionTest0. The post-round estimation happens either way
-      // (the isAutoModelling estimate at 198-212).
-      stage_ = "estimation";
-      estimate_if_needed();
-      if (!changed) {
+      // A changed outlier set invalidates its fit. Java re-estimates it
+      // before testing the mean and calendar regressors in regressionTest0.
+      if (changed) {
+        stage_ = "estimation";
+        estimate_if_needed();
         stage_ = "regtest";
         run_regtest(request_.mean_test_initial, "regtest0", 0);
       }
@@ -461,7 +519,7 @@ class AutomaticPipeline {
 
   std::optional<X13Rsa2cCalendar> calendar_;
   std::vector<std::vector<double>> calendar_columns_;
-  detail::ExactArmaProfileCache outlier_likelihoods_;
+  OutlierWorkCache outlier_work_;
   double calendar_adjustment_ = 0, unadjusted_jacobian_ = 0;
 
   // ---- the CEDM ATD machine (21-I stage 1) -----------------------------------
@@ -543,8 +601,8 @@ class AutomaticPipeline {
   // (bytecode 328-342/421-435: isMean() writes iterator.next().set(1.0)
   // ahead of the BackFilter.apply of every X column). The Kalos estimation
   // and profile units take this surface as the pre-differenced mode (d = 0,
-  // spec_d/spec_bd carry the spec differencing); the raw-domain mean column
-  // would difference to zero and the G2 whitening reports it rank-deficient.
+  // spec_d/spec_bd carry the spec differencing); a constant on the raw
+  // domain would difference to zero for an integrated model.
   std::vector<double> yd_;   // the differenced response (n - d - 12*bd rows)
   std::vector<double> yd_filter_;  // (1 - B)^d (1 - B^12)^bd, ascending
 
@@ -599,18 +657,12 @@ class AutomaticPipeline {
     return design;
   }
 
-  // The raw-domain design of the 21-C sweep-qualified surface (contract
-  // delta): the detection base NEVER carries the mean column - the JVM mean
-  // lives as raw ones in the differenced domain and cannot be represented on
-  // this surface (a raw constant annihilates; 21-D ruled a drift column out).
-  RegressionDesign build_raw_design(
-      const std::vector<OutlierVariable>* variables = nullptr) const {
-    const std::vector<OutlierVariable>* set =
-        variables != nullptr ? variables : &model_.desc.variables;
+  // Calendar and outlier regressors on the original series domain.
+  RegressionDesign build_raw_design() const {
     const std::size_t n = y_.size();
     RegressionDesign design;
     auto columns = calendar_columns_;
-    for (const OutlierVariable& variable : *set) {
+    for (const OutlierVariable& variable : model_.desc.variables) {
       columns.push_back(outlier_column(variable));
     }
     design.columns = columns.size();
@@ -673,16 +725,11 @@ class AutomaticPipeline {
     return out;
   }
 
-  // The 21-C sweep-qualified raw-domain request (the outlier unit generates
-  // its candidate columns on its series' domain; the pinned differencing is
-  // carried on d/seasonal_d exactly like the sweep's base requests).
-  SarimaEstimationRequest raw_request(
-      double eps, EstimationStartingPoint start, bool fast_derivatives,
-      const RegressionDesign* design = nullptr) const {
+  // The scan builds candidate outlier columns on the original domain.
+  SarimaEstimationRequest outlier_request() const {
     SarimaEstimationRequest out;
-    out.series.values = y_;
-    out.series.missing.assign(y_.size(), 0);
-    out.design = design != nullptr ? *design : build_raw_design();
+    out.series = make_series();
+    out.design = build_raw_design();
     out.blocks[0].initial.assign(static_cast<std::size_t>(model_.desc.p), 0.);
     out.blocks[1].initial.assign(static_cast<std::size_t>(model_.desc.q), 0.);
     out.blocks[2].initial.assign(static_cast<std::size_t>(model_.desc.bp), 0.);
@@ -693,14 +740,28 @@ class AutomaticPipeline {
     out.period = request_.frequency;
     out.d = model_.desc.d;
     out.seasonal_d = model_.desc.bd;
-    out.control.eps = eps;
-    out.control.feps = kFeps;
-    out.control.maximum_likelihood = true;
-    out.control.unit_root_search = false;
-    out.control.corrected_degrees_of_freedom = true;
-    out.control.fast_derivatives = fast_derivatives;
-    out.control.starting_point = start;
-    out.control.solver = EstimationSolver::Bfgs;
+    // OutliersDetectionModule's GLS controls. The callbacks supply the start
+    // and run a single pass, so the Multiple-start precision is unused.
+    out.control = {1e-7, kFeps, true, false, true, true,
+        EstimationStartingPoint::HannanRissanen, EstimationSolver::PinnedLevenbergMarquardt};
+    if (model_.desc.mean) {
+      // Invert the difference so the scan sees the same column of ones
+      // as the differenced model used for estimation.
+      const auto difference = detail::pinned_differencing_polynomial(
+          out.period, out.d, out.seasonal_d);
+      auto& design = out.design;
+      design.values.insert(design.values.begin(), y_.size(), 0.);
+      for (std::size_t t = difference.size() - 1; t < y_.size(); ++t) {
+        double value = 1.;
+        for (std::size_t lag = 1; lag < difference.size(); ++lag) {
+          value -= difference[lag] * design.values[t - lag];
+        }
+        design.values[t] = value;
+      }
+      design.coefficients.insert(design.coefficients.begin(), 0.);
+      design.fixed.insert(design.fixed.begin(), 0);
+      ++design.columns;
+    }
     return out;
   }
 
@@ -974,34 +1035,15 @@ class AutomaticPipeline {
     return controller_result.changed;
   }
 
-  // ---- the outlier machine (fresh-detection adapter, contract delta) ----------
+  // ---- the outlier machine ---------------------------------------------------
 
   bool process_outliers(double cv, int round, const char* tag,
                         const char* note) {
     if (!request_.outliers_used) {
       return false;
     }
-    // The base design carries no outlier columns (the 21-C unit appends the
-    // candidates itself) and never the mean (contract delta: the JVM mean is
-    // a differenced-domain Griffies column, inexpressible on this surface;
-    // the sweep-qualified base is the mean-free raw design).
-    RegressionDesign base_design = build_raw_design(&empty_variables_);
     OutlierScoringRequest scoring;
-    scoring.base = raw_request(request_.precision,
-                               EstimationStartingPoint::Multiple, true,
-                               &base_design);
-    const bool calendar = request_.automatic_trading_days ||
-        request_.use_easter_detection || !calendar_columns_.empty();
-    const auto& orders = model_.desc;
-    // Keep the calendar AR fits on the diffuse surface. The trading-day
-    // fixture can take different BFGS paths near an AR unit root even when
-    // stationary and diffuse likelihoods agree at the starting point.
-    const bool calendar_ma = calendar && request_.frequency == 12 && orders.p == 0 &&
-        orders.bp == 0 && orders.q <= 1 && orders.bq <= 1 &&
-        detail::stationary_differences_resolved(y_, request_.frequency, orders.d, orders.bd);
-    scoring.base.use_stationary_profile = !calendar || calendar_ma;
-    if (calendar)
-      scoring.base.exact_profile_cache = &outlier_likelihoods_;
+    scoring.base = outlier_request();
     // The pinned ODM chain estimates first when the model holds no
     // estimation (mod.estimate before the detector reads estimation.getArima()),
     // so the whitening parameters are the RETAINED estimation - never the
@@ -1017,19 +1059,33 @@ class AutomaticPipeline {
     scoring.max_round = request_.outlier_max_round;
     scoring.max_outliers = request_.outlier_max_outliers;
 
-    // The sweep-qualified callback recipe (contract adapter row 3).
-    const auto estimate = [](const SarimaEstimationRequest& candidate,
-                             const Interrupt&) {
-      return callback_estimation(estimate_sarima_fixed(candidate), candidate);
+    outlier_work_.prepare(scoring.base);
+    const auto estimate = [&](const SarimaEstimationRequest& candidate,
+                              const Interrupt& interrupt) {
+      if (const auto* hit = outlier_work_.find(candidate.design)) {
+        if (interrupt) interrupt();
+        return *hit;
+      }
+      auto fit = estimate_outlier_model(candidate, nullptr, interrupt);
+      outlier_work_.remember(candidate.design, fit);
+      return fit;
     };
     const auto optimize = [](const SarimaEstimationRequest& candidate,
                              const std::array<std::vector<double>, 4>& start,
-                             const Interrupt&) {
-      return callback_estimation(
-          optimize_sarima_from(candidate, start), candidate);
+                             const Interrupt& interrupt) {
+      return estimate_outlier_model(candidate, &start, interrupt);
     };
+    std::vector<OutlierDecision> seeded;
+    seeded.reserve(model_.desc.variables.size());
+    const double unknown = std::numeric_limits<double>::quiet_NaN();
+    for (const auto& variable : model_.desc.variables) {
+      seeded.push_back({variable.position, variable.type, unknown, unknown});
+    }
     OutlierScoringResult outcome =
-        detect_outliers(scoring, estimate, optimize);
+        outlier_detail::detect_outliers_with_scan(scoring, estimate, optimize,
+            [&](const OutlierScanRequest& scan, const Interrupt& interrupt) {
+              return outlier_work_.scan(scan, interrupt);
+            }, {}, seeded);
 
     const bool changed = outcome.changed;
     if (changed) {
@@ -1046,6 +1102,11 @@ class AutomaticPipeline {
                          request_.first_year, 1);
         model_.desc.variables.push_back(std::move(variable));
       }
+      // The model description stores automatic outliers in date order.
+      std::stable_sort(model_.desc.variables.begin(), model_.desc.variables.end(),
+          [](const OutlierVariable& a, const OutlierVariable& b) {
+            return a.position < b.position;
+          });
       clear_estimation();
     }
     AutoDecisionRecord entry;
@@ -1057,9 +1118,6 @@ class AutomaticPipeline {
         {"n_outliers", static_cast<double>(outcome.outliers.size())},
         {"rounds", static_cast<double>(outcome.rounds)}};
     entry.notes = {outcome.stop_reason};
-    if (model_.desc.mean) {
-      entry.notes.push_back("mean on: excluded from the ODM base (delta)");
-    }
     if (note != nullptr) {
       entry.notes.push_back(note);
     }
@@ -1068,40 +1126,70 @@ class AutomaticPipeline {
     return changed;
   }
 
-  // DriverCallbacks::from from the 21-C sweep (verbatim recipe).
-  static OutlierEstimation callback_estimation(
-      const SarimaEstimationResult& fit_result,
-      const SarimaEstimationRequest& candidate) {
-    OutlierEstimation out;
-    out.available = false;
-    out.status = fit_result.status;
-    out.coefficients = fit_result.coefficients;
-    const RegressionLikelihood fit = [&] {
-      try {
-        return sarima_regression_likelihood(
-            candidate.series, candidate.design, fit_result.coefficients[0],
-            fit_result.coefficients[1], fit_result.coefficients[2],
-            fit_result.coefficients[3], candidate.period, candidate.d,
-            candidate.seasonal_d);
-      } catch (const std::exception&) {
-        RegressionLikelihood bad;  // mirrors the pinned null estimation
-        return bad;
+  // GlsSarimaComputer runs one LM pass on the differenced RegArmaModel.
+  // Forward adds start cold. Verification after a deletion starts from
+  // the incumbent fit.
+  static OutlierEstimation estimate_outlier_model(
+      const SarimaEstimationRequest& raw,
+      const std::array<std::vector<double>, 4>* incumbent,
+      const Interrupt& interrupt) {
+    const auto difference = detail::pinned_differencing_polynomial(
+        raw.period, raw.d, raw.seasonal_d);
+    auto estimate_request = raw;
+    estimate_request.series.values =
+        detail::pinned_backfilter_apply(difference, raw.series.values);
+    estimate_request.series.missing.assign(estimate_request.series.values.size(), 0);
+    estimate_request.d = 0;
+    estimate_request.seasonal_d = 0;
+    auto& design = estimate_request.design;
+    design.values.clear();
+    const std::size_t rows = raw.series.values.size();
+    const std::size_t n = estimate_request.series.values.size();
+    design.values.reserve(n * design.columns);
+    std::vector<std::vector<double>> columns;
+    columns.reserve(design.columns);
+    for (std::size_t c = 0; c < design.columns; ++c) {
+      const auto first = raw.design.values.begin() + c * rows;
+      columns.push_back(detail::pinned_backfilter_apply(
+          difference, std::vector<double>(first, first + rows)));
+      design.values.insert(design.values.end(), columns.back().begin(), columns.back().end());
+    }
+
+    const auto p = raw.blocks[0].initial.size();
+    const auto q = raw.blocks[1].initial.size();
+    const auto bp = raw.blocks[2].initial.size();
+    const auto bq = raw.blocks[3].initial.size();
+    std::array<std::vector<double>, 4> start;
+    if (incumbent) {
+      start = *incumbent;
+    } else if (p + q + bp + bq != 0) {
+      const auto hr = hannan_rissanen_start(estimate_request.series.values, design,
+          {static_cast<int>(p), static_cast<int>(bp), static_cast<int>(q),
+              static_cast<int>(bq), raw.period}, interrupt);
+      start = {hr.coefficients[0], hr.coefficients[2],
+          hr.coefficients[1], hr.coefficients[3]};
+    }
+    auto fit = optimize_sarima_from(estimate_request, start, interrupt);
+    OutlierEstimation out{false, std::move(fit.coefficients), {}, std::move(fit.status)};
+    if (!std::isfinite(fit.log_likelihood)) return out;
+    if (!columns.empty()) {
+      // The concentrated likelihood uses JVM [phi, bphi, theta, btheta] order.
+      std::vector<double> parameters;
+      parameters.reserve(p + bp + q + bq);
+      for (const int block : {0, 2, 1, 3}) {
+        for (const double value : out.coefficients[block]) {
+          parameters.push_back((block == 0 || block == 2) ? -value : value);
+        }
       }
-    }();
-    out.status += "/" + fit.status;
-    if (fit.status != "available" ||
-        fit.free_columns.size() != candidate.design.columns) {
-      return out;
+      const auto point = detail::pinned_gls_point(estimate_request.series.values,
+          p, bp, q, bq, raw.period, columns, parameters, 0);
+      if (!point) return out;
+      out.t_statistics.reserve(columns.size());
+      for (std::size_t i = 0; i < columns.size(); ++i) {
+        out.t_statistics.push_back(point->b[i] /
+            std::sqrt(point->uc_diag[i] * point->ssq_err / static_cast<double>(n)));
+      }
     }
-    double dim = 0.0;
-    if (std::isfinite(fit.profiled_variance) && fit.profiled_variance > 0.0) {
-      dim = std::llround(fit.sum_squared_standardized / fit.profiled_variance);
-    }
-    if (!(dim > 0.0)) {
-      dim = static_cast<double>(fit.finite_count);
-    }
-    out.t_statistics =
-        regression_t_statistics(fit, static_cast<std::size_t>(dim));
     out.available = true;
     return out;
   }
@@ -1591,9 +1679,10 @@ class AutomaticPipeline {
       }
     }
     if (spec.bp > 0 && spec.bd < 1) {
-      const auto result = searchur(mirror_ascending(
-          jvm_seasonal_ar_ascending(estimation.coefficients[2],
-                                    request_.frequency)));
+      // SarimaModel.getSeasonalAR tests roots in the compact seasonal
+      // polynomial. Expanding the lags changes the modulus threshold.
+      const auto result = searchur(
+          mirror_ascending(jvm_ar_ascending(estimation.coefficients[2])));
       record.seasonal_count = result.count;
       record.seasonal_margin = result.margin;
       if (result.count != 0) {
@@ -2719,7 +2808,6 @@ class AutomaticPipeline {
   X13AutomaticFitResult& result_;
   const int backcast_;
   const int forecast_;
-  std::vector<OutlierVariable> empty_variables_;
 
   Modelling model_;
   std::unique_ptr<Modelling> reference_;
@@ -2858,6 +2946,7 @@ X13AutomaticFitResult fit_stock_airline(const std::vector<double>& observations,
   spec.frequency = frequency;
   spec.precision = 1e-7;
   spec.tcrate = 0.7;
+  spec.mean_test_initial = 1.96;
   spec.outliers_used = detect_outliers;
   if (detect_outliers) {
     spec.aicc_log_correction = -2.;

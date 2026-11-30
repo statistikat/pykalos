@@ -367,34 +367,6 @@ struct det_term {
     }
 };
 
-// Pinned DataPointer.norm2 (LAPACK dnrm2 scaling, order-sensitive), used by
-// Reflector.larfg; the dcmpg-guarded scale comparison treats NaN specially.
-double data_norm2(const double* p, std::size_t n) {
-    if (n < 1) {
-        return 0.0;
-    }
-    if (n == 1) {
-        return std::abs(p[0]);
-    }
-    double scale = 0.0, ssq = 1.0;
-    for (std::size_t t = 0; t < n; ++t) {
-        const double xi = p[t];
-        if (xi == 0.0) {
-            continue;
-        }
-        const double a = std::abs(xi);
-        if (std::isnan(scale) || scale < a) { // pinned dcmpg: NaN falls through
-            const double r = scale / a;
-            ssq = 1.0 + ssq * r * r;
-            scale = a;
-        } else {
-            const double r = a / scale;
-            ssq += r * r;
-        }
-    }
-    return scale * std::sqrt(ssq);
-}
-
 // internal KalmanFilter over the pinned stationary model. prepare() runs tx
 // and, for the multi-use (design present) machine, calcC; sfilter runs the
 // design-free machine and re-derives the state pair like the JVM.
@@ -446,10 +418,11 @@ struct kalman {
 
     void calc_c() {
         std::vector<double> cc = c0;
-        C.assign(dim * n, 0.0);
-        for (std::size_t j = 0; j < dim; ++j) {
-            C[j] = c0[j];
-        }
+        // Whitening reuses the last row once the variance reaches steady
+        // state. Reserve room for the full sequence but populate only rows
+        // that can be read by mfilter.
+        C.reserve(dim * n);
+        C.assign(c0.begin(), c0.end());
         s.assign(n, 0.0);
         double h = h0;
         det_term dterm;
@@ -465,6 +438,7 @@ struct kalman {
             dterm.add(h);
             s[i] = std::sqrt(h);
             if (i < steady_pos) {
+                C.resize(nextbase + dim);
                 const double c_0 = cc[0];
                 const double r = c_0 / h;
                 const double tl = tlast(cc.data());
@@ -508,13 +482,16 @@ struct kalman {
 
     // sfilter: the design-free filter with the (cc, cc2) state pair; sets
     // ldet from its own DeterminantalTerm run, exactly like the JVM.
-    std::optional<std::vector<double>> sfilter(const std::vector<double>& y) {
+    template <bool profile_only = false>
+    std::optional<std::vector<double>> sfilter(const std::vector<double>& y, double* ssq = nullptr) {
         det_term dterm;
         std::vector<double> cc = c0;
         std::vector<double> cc2 = cc;
         double h = h0;
+        double root = 0.0;
         std::vector<double> w(dim, 0.0);
-        std::vector<double> out(n, 0.0);
+        std::vector<double> out;
+        if constexpr (!profile_only) out.resize(n);
         steady_pos = n - 1;
         const std::size_t kmax = dim - 1;
         for (std::size_t i = 0; i < n; ++i) {
@@ -522,17 +499,27 @@ struct kalman {
                 failed = true;
                 return std::nullopt;
             }
-            dterm.add(h);
+            // A unit innovation variance leaves the normalized determinant
+            // and the innovation unchanged. The scalar objective needs no
+            // residual vector, and the root is constant after steady_pos.
+            const bool unit_variance = profile_only && h == 1.0;
+            if (!unit_variance) dterm.add(h);
             if (dterm.failed) {
                 failed = true;
                 return std::nullopt;
             }
-            const double root = std::sqrt(h);
+            if (!profile_only || i <= steady_pos) root = std::sqrt(h);
             const double innov = y[i] - w[0];
-            out[i] = innov / root;
+            const double standardized = unit_variance ? innov : innov / root;
+            if constexpr (profile_only) {
+                if (!std::isfinite(standardized)) return std::nullopt;
+                *ssq += standardized * standardized;
+            } else {
+                out[i] = standardized;
+            }
             const double tl = tlast(w.data());
             if (innov != 0.0) { // dcmpl ifeq: a NaN innovation updates
-                const double r = innov / h;
+                const double r = unit_variance ? innov : innov / h;
                 for (std::size_t j = 0; j < kmax; ++j) {
                     w[j] = w[j + 1] + cc[j] * r;
                 }
@@ -585,39 +572,43 @@ struct kalman {
     // mfilter: the multi-use whitening with the pinned sticky "seen a
     // non-zero response" flag.
     std::vector<double> mfilter(const std::vector<double>& y) const {
-        std::vector<double> w(dim, 0.0);
-        std::vector<double> out(n, 0.0);
-        bool nonzero_seen = false;
-        const std::size_t kmax = dim - 1;
-        std::size_t crow = 0;
-        for (std::size_t i = 0; i < n; ++i) {
-            const double yi = y[i];
-            if (yi != 0.0) { // dcmpl ifeq: NaN counts as non-zero
-                nonzero_seen = true;
-            }
-            const double si = s[i];
-            const double r = (yi - w[0]) / si;
-            out[i] = r;
-            if (nonzero_seen) {
-                const double tl = tlast(w.data());
-                if (r != 0.0) { // dcmpl ifeq: a NaN r updates
-                    const double k = r / si;
-                    for (std::size_t j = 0; j < kmax; ++j) {
-                        w[j] = w[j + 1] + C[crow + j] * k;
-                    }
-                    w[kmax] = tl + C[crow + kmax] * k;
-                } else {
-                    for (std::size_t j = 0; j < kmax; ++j) {
-                        w[j] = w[j + 1];
-                    }
-                    w[kmax] = tl;
-                }
-            }
-            if (i < steady_pos) {
-                crow += dim;
-            }
-        }
+        std::vector<double> state;
+        std::vector<double> out;
+        mfilter(y, state, out);
         return out;
+    }
+
+    void mfilter(const std::vector<double>& y, std::vector<double>& w,
+                 std::vector<double>& out) const {
+        w.assign(dim, 0.0);
+        out.resize(n);
+        // Before the first nonzero value, the state remains zero. Every
+        // innovation variance is finite and positive after calc_c succeeds,
+        // so copying those zeros preserves their sign and skips division.
+        std::size_t i = 0;
+        for (; i < n && y[i] == 0.0; ++i) out[i] = y[i];
+
+        const std::size_t kmax = dim - 1;
+        std::size_t crow = std::min(i, steady_pos) * dim;
+        for (; i < n; ++i) {
+            const double si = s[i];
+            const double r = (y[i] - w[0]) / si;
+            out[i] = r;
+            const double tl = tlast(w.data());
+            if (r != 0.0) {
+                const double k = r / si;
+                for (std::size_t j = 0; j < kmax; ++j) {
+                    w[j] = w[j + 1] + C[crow + j] * k;
+                }
+                w[kmax] = tl + C[crow + kmax] * k;
+            } else {
+                for (std::size_t j = 0; j < kmax; ++j) {
+                    w[j] = w[j + 1];
+                }
+                w[kmax] = tl;
+            }
+            if (i < steady_pos) crow += dim;
+        }
     }
 };
 
@@ -634,7 +625,7 @@ struct hwp_1col {
         const std::size_t m = v.size();
         const double s0 = kSafeMin / kEpsilon;
         double alpha = v[0];
-        double norm = data_norm2(v.data(), m);
+        double norm = pinned_data_norm2(v.data(), m);
         int count = 0;
         if (norm != 0.0 && std::isless(norm, s0)) { // dcmpg ifge: NaN skips
             while (true) {
@@ -645,12 +636,12 @@ struct hwp_1col {
                 alpha *= sc;
                 norm *= sc;
                 if (!std::isless(norm, s0)) { // dcmpg ifge: NaN recomputes
-                    norm = data_norm2(v.data(), m);
+                    norm = pinned_data_norm2(v.data(), m);
                     break;
                 }
                 ++count;
                 if (count >= 4) {
-                    norm = data_norm2(v.data(), m);
+                    norm = pinned_data_norm2(v.data(), m);
                     break;
                 }
             }
@@ -754,7 +745,7 @@ struct hwp_n {
     double larfg(std::size_t xstart, std::size_t len) {
         double x0 = qr[xstart];
         const double s0 = kSafeMin / kEpsilon;
-        double norm = data_norm2(qr.data() + xstart, len);
+        double norm = pinned_data_norm2(qr.data() + xstart, len);
         int count = 0;
         if (norm != 0.0 && std::isless(norm, s0)) { // dcmpg ifge: NaN skips
             while (true) {
@@ -765,12 +756,12 @@ struct hwp_n {
                 x0 *= sc;
                 norm *= sc;
                 if (!std::isless(norm, s0)) { // dcmpg ifge: NaN recomputes
-                    norm = data_norm2(qr.data() + xstart, len);
+                    norm = pinned_data_norm2(qr.data() + xstart, len);
                     break;
                 }
                 ++count;
                 if (count >= 4) {
-                    norm = data_norm2(qr.data() + xstart, len);
+                    norm = pinned_data_norm2(qr.data() + xstart, len);
                     break;
                 }
             }
@@ -1121,6 +1112,7 @@ double pinned_ols_1col(const std::vector<double>& col, const std::vector<double>
     return least_squares(hwp, y, 1e-9).bb;
 }
 
+template <bool profile_only = false>
 static std::optional<PinnedMachinePoint> scalar_deviances(
     const std::vector<double>& y, std::size_t p, std::size_t bp, std::size_t q, std::size_t bq,
     int period, const std::vector<double>& design, const std::vector<double>& jvm,
@@ -1184,7 +1176,7 @@ static std::optional<PinnedMachinePoint> scalar_deviances(
     if (multi_use) {
         w = kf.mfilter(y);
     } else {
-        auto filtered = kf.sfilter(y);
+        auto filtered = kf.sfilter<profile_only>(y, &pt.ssq_err);
         if (!filtered || kf.failed) {
             return std::nullopt;
         }
@@ -1220,7 +1212,7 @@ static std::optional<PinnedMachinePoint> scalar_deviances(
             pt.uc00 = inv * inv; // UpperTriangularMatrix.inverse on a 1x1
                                  // block, then UUt(inv)
         }
-    } else {
+    } else if constexpr (!profile_only) {
         double wssq = 0.0;
         for (const double v : w) {
             if (std::isfinite(v)) {
@@ -1240,6 +1232,7 @@ static std::optional<PinnedMachinePoint> scalar_deviances(
     pt.ssq_e = pt.ssq_err * pt.factor;
     pt.log_likelihood =
         -0.5 * (n * kLogTwoPi + n * (1.0 + fdlibm_log(pt.ssq_err / n)) + pt.ldet);
+    if constexpr (profile_only) return pt;
 
     // ConcentratedLikelihoodComputer.process residual assembly: the full
     // residuals w - sum b_j xx_j (design present, rank 1) or w, then
@@ -1282,6 +1275,15 @@ std::optional<PinnedMachinePoint> pinned_deviances_evaluate(
     const std::vector<double>& y, std::size_t p, std::size_t bp, std::size_t q, std::size_t bq,
     int period, const std::vector<double>& design, const std::vector<double>& jvm) {
     return scalar_deviances(y, p, bp, q, bq, period, design, jvm, nullptr);
+}
+
+std::optional<double> pinned_stationary_scalar_profile(
+    const std::vector<double>& y, std::size_t p, std::size_t bp, std::size_t q, std::size_t bq,
+    int period, const std::vector<double>& jvm) {
+    const auto fit = scalar_deviances<true>(y, p, bp, q, bq, period, {}, jvm, nullptr);
+    if (!fit || !(fit->ssq_err > 0.0) || !std::isfinite(fit->log_likelihood))
+        return std::nullopt;
+    return fit->log_likelihood;
 }
 
 std::optional<PinnedMachinePoint> pinned_deviances_evaluate_multi(
@@ -1348,11 +1350,11 @@ std::optional<PinnedMachinePoint> pinned_deviances_evaluate_multi(
     }
 
     PinnedMachinePoint pt;
-    const std::vector<double> w = kf.mfilter(y);
-    std::vector<std::vector<double>> xx;
-    xx.reserve(design.size());
-    for (const auto& col : design) {
-        xx.push_back(kf.mfilter(col));
+    std::vector<double> filter_state, w;
+    kf.mfilter(y, filter_state, w);
+    std::vector<std::vector<double>> xx(design.size());
+    for (std::size_t col = 0; col < design.size(); ++col) {
+        kf.mfilter(design[col], filter_state, xx[col]);
     }
     pt.ldet = kf.ldet;
 
@@ -1537,7 +1539,7 @@ std::optional<PinnedOlsFit> pinned_ols_fit(const std::vector<double>& y,
     // QRLeastSquaresSolver.robustLeastSquares (nfixed = 0, rcond 1e-9) and a
     // MatrixException from the solve maps onto the null result the driver
     // turns into "Ols failed".
-    if (std::isless(data_norm2(y.data(), y.size()), kEpsilon)) {
+    if (std::isless(pinned_data_norm2(y.data(), y.size()), kEpsilon)) {
         return std::nullopt;
     }
     for (const auto& col : xcols) {

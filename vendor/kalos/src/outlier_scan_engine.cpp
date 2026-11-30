@@ -6,6 +6,7 @@
 // jdplus 3.9.0 bytecode qualified in docs/contracts/outlier-scoring-contract.md.
 // The engine never allocates across scans and uses no BLAS/LAPACK.
 
+#include "kalos/detail/ssq_deviances.hpp"
 #include "kalos/outlier_scoring.hpp"
 
 #include "outlier_detail.hpp"
@@ -86,9 +87,10 @@ public:
         }
         // W = extract(0, q+1, p, n-p): rows 0..q, cols p..n-1 get the
         // MA-convolution weight of the row (overwrite; the block was zero).
+        // SymmetricFilter.convolutionOf reads BackFilter weights from -q to 0.
         for (std::size_t r = 0; r <= q_ && r < mm_; ++r) {
             double w = 0.0;
-            for (std::size_t i = 0; i + r <= q_; ++i) w += ma_[i] * ma_[i + r];
+            for (std::size_t i = q_ + 1; i-- > r;) w += ma_[i] * ma_[i - r];
             if (var_ != 1.0) w *= var_; // dcmpl(var, 1) != 0; var == 1 skips.
             if (dcmpl(w, 0.0) == 0) continue;
             for (std::size_t c = p_; c < n_; ++c) l_[c * mm_ + r] = w;
@@ -96,14 +98,13 @@ public:
         lcholesky();
     }
 
-    std::vector<double> apply(const std::vector<double>& y) const {
-        std::vector<double> a = y;
+    void apply(std::vector<double>& a) const {
         if (trivial_) {
             if (var_ != 1.0) {
                 const double s = std::sqrt(var_);
                 for (auto& v : a) v /= s;
             }
-            return a;
+            return;
         }
         // Pinned loop (Java ints, n-1 down to p inclusive). p_ == 0 is legal
         // (a pure MA model reaches here with a trivial AR block), so the
@@ -116,7 +117,6 @@ public:
             if (i == p_) break;
         }
         rsolve(a);
-        return a;
     }
 
 private:
@@ -236,21 +236,6 @@ double fast_norm2(const double* p, std::size_t n) {
     return std::sqrt(ssq(p, n));
 }
 
-// Safe dnrm2-style norm (scaling by max |x|); the pinned DataPointer.norm2.
-double safe_norm2(const double* p, std::size_t n) {
-    double scale = 0.0;
-    for (std::size_t i = 0; i < n; ++i) scale = std::max(scale, std::fabs(p[i]));
-    if (std::isnan(scale)) return std::nan("");
-    if (scale == 0.0) return 0.0;
-    if (scale == std::numeric_limits<double>::infinity()) return scale;
-    double s = 0.0;
-    for (std::size_t i = 0; i < n; ++i) {
-        const double t = p[i] / scale;
-        s += t * t;
-    }
-    return scale * std::sqrt(s);
-}
-
 struct Reflector {
     double beta = 0.0;
     double alpha = 0.0;
@@ -267,7 +252,7 @@ Reflector larfg(std::vector<double>& storage, std::size_t ptr, std::size_t len) 
     double x0 = storage[ptr];
     double* v = storage.data() + ptr + 1;
     const std::size_t vn = len - 1;
-    double norm = safe_norm2(storage.data() + ptr, len);
+    double norm = detail::pinned_data_norm2(storage.data() + ptr, len);
     const double safmin = std::numeric_limits<double>::min();
     const double underlim = safmin / kEpsilon;
     int scales = 0;
@@ -280,7 +265,7 @@ Reflector larfg(std::vector<double>& storage, std::size_t ptr, std::size_t len) 
             if (dcmpg(norm, underlim) >= 0) break;
             if (++scales >= 4) break;
         }
-        norm = safe_norm2(storage.data() + ptr, len); // Pinned recompute at both exits.
+        norm = detail::pinned_data_norm2(storage.data() + ptr, len); // Pinned recompute at both exits.
     }
     if (!(dcmpg(x0, 0.0) >= 0)) norm = -norm;
     for (int i = 0; i < scales; ++i) norm *= underlim;
@@ -495,14 +480,20 @@ OutlierScanResult scan_outlier_candidates(
     std::vector<double> ma_full{1.0};
     mlj::expand_sarima_polynomials(request.arma[0], request.arma[1], request.arma[2],
         request.arma[3], request.period, ar_full, ma_full);
-    const std::vector<double> ns =
-        differencing_filter(request.period, request.d, request.seasonal_d);
+    auto ns = differencing_filter(request.period, request.d, request.seasonal_d);
+    // BackFilter applies ascending polynomial coefficients in reverse time.
+    // Keep the data, design and candidate columns on the same convention.
+    std::reverse(ns.begin(), ns.end());
     const std::size_t w = ns.size() - 1;
     if (rows <= w) {
         result.status = "too_short"; // Pinned "Not enough observations" -> calc false.
         return result;
     }
     const std::size_t m = rows - w;
+    if (nx > m) {
+        result.status = "rank_deficient";
+        return result;
+    }
 
     try {
         Acvf acvf(ma_full, ar_full);
@@ -515,7 +506,8 @@ OutlierScanResult scan_outlier_candidates(
         std::vector<double> ydiff(m);
         apply_backfilter(ns, request.series.values, 0, ydiff);
 
-        std::vector<double> yl = ansley.apply(ydiff);
+        std::vector<double> yl = ydiff;
+        ansley.apply(yl);
 
         const std::size_t allowed_types = nf;
         auto zone_allows = [&](OutlierType type, std::size_t p) {
@@ -533,12 +525,12 @@ OutlierScanResult scan_outlier_candidates(
         if (nx > 0) {
             xdiff.resize(m * nx);
             xl.resize(m * nx);
+            std::vector<double> col(m);
             for (std::size_t c = 0; c < nx; ++c) {
-                std::vector<double> col(m);
                 apply_backfilter(ns, request.design.values, c * rows, col);
-                for (std::size_t i = 0; i < m; ++i) xdiff[c * m + i] = col[i];
-                const auto wl = ansley.apply(col);
-                for (std::size_t i = 0; i < m; ++i) xl[c * m + i] = wl[i];
+                std::copy_n(col.begin(), m, xdiff.data() + c * m);
+                ansley.apply(col);
+                std::copy_n(col.begin(), m, xl.data() + c * m);
             }
             const auto sol = robust_least_squares(yl, xl, m, nx);
             if (sol.rank != nx) {
@@ -567,6 +559,7 @@ OutlierScanResult scan_outlier_candidates(
         // processOutlier for each factory.
         std::vector<double> buf(2 * rows, 0.0);
         std::vector<double> xlbuf(2 * rows - w, 0.0);
+        std::vector<double> rvec(m);
         std::vector<double> v(nx, 0.0);
         for (std::size_t j = 0; j < allowed_types; ++j) {
             buf.assign(2 * rows, 0.0);
@@ -580,11 +573,8 @@ OutlierScanResult scan_outlier_candidates(
                     result.coefficient_table[cell] = std::nan("");
                     continue;
                 }
-                // win[i] = xlbuf[rows - p + i], i < m.
-                std::vector<double> win(m);
-                const double* base = xlbuf.data() + (rows - p);
-                std::copy(base, base + m, win.begin());
-                const std::vector<double> rvec = ansley.apply(win);
+                std::copy_n(xlbuf.data() + (rows - p), m, rvec.begin());
+                ansley.apply(rvec);
                 const double ssqr = ssq(rvec.data(), m);
                 const double num0 = dot(rvec.data(), yl.data(), m);
                 if (nx > 0) {
