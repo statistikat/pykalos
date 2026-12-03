@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Synced Kalos at `70826de`, including workspace reuse and OpenMP fitting and
+  outlier-scoring improvements.
+
 - Forecasts and interpolation now report the requested delta-method covariance and its conditional baseline. Prepared log-Jacobian terms preserve missing observations, and residual diagnostics expose vectors aligned to the observation calendar.
 
 - Matched the Kalos pin in rkalos 0.1.0.9052. Added monthly RSA2, RSA4 and RSA5, all quarterly stock presets, SARIMA inference and prediction, individual X-11 stages, and seasonal-adjustment diagnostics.
