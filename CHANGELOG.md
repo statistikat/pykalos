@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `fit_batch()` accepts independent X-13 and TRAMO-SEATS requests keyed by
+  series ID and returns each result or error in input order.
+
 - Synced Kalos at `70826de`, including workspace reuse and OpenMP fitting and
   outlier-scoring improvements.
 

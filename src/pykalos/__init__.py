@@ -1,5 +1,6 @@
 """Python bindings for Kalos seasonal adjustment, SARIMA inference and X-11 filters."""
 from . import _kalos
+from ._batch import fit_batch, staged_fit as _staged_fit
 from ._estimation import estimate_sarima_fixed
 from ._preparation import prepare_regression, prepare_series
 from ._validation import (
@@ -50,7 +51,7 @@ from ._diagnostics import (
 )
 from ._diagnostics import attach_x13_td, attach_td
 
-__all__ = ["capabilities", "convolve", "core_version", "x13_automatic",
+__all__ = ["fit_batch", "capabilities", "convolve", "core_version", "x13_automatic",
            "x13_automatic_fit", "x13_fit", "x13_estimated", "tramo_critical_value", "tramo_seasonality",
            "tramo_transform_decision", "tramo_calendar_f_test", "tramo_full_initial_calendar", "tramo_residual_trading_days", "estimate_tramo_tr1", "estimate_tramo_tr3", "estimate_tramo_trfull", "seats_extract_wk", "seats_from_tramo", "tramoseats_fit", "prepare_regression", "prepare_series", "estimate_sarima_fixed"]
 __version__ = "0.1.0"
@@ -240,6 +241,7 @@ def tramo_residual_trading_days(residuals, *, estimation_start_year, estimation_
         _finite_number(significance, "significance", operation))
 
 
+@_staged_fit
 def x13_estimated(series, *, template="RSA0", start_year, start_month, frequency=12, forecast_error_months=None):
     """Estimate a stock monthly or quarterly X-13 model and return fitted components and one year of forecasts.
 
@@ -266,7 +268,7 @@ def x13_estimated(series, *, template="RSA0", start_year, start_month, frequency
     error_months = _fixed_integer(forecast_error_months, "forecast_error_months", "x13_estimated")
     if error_months < 0:
         raise ValueError("x13_estimated forecast_error_months must be nonnegative")
-    result = _kalos._x13_estimated(data, year, month, preset, error_months, frequency)
+    result = yield _kalos._x13_estimated, (data, year, month, preset, error_months, frequency)
     result["template"] = preset
     if result["status"] == "available":
         attach_x13_td(result, result["tables"], year, month, frequency, result.get("log", False))
@@ -326,6 +328,7 @@ def tramo_transform_decision(series, log_preference, precision, *, frequency=12,
     )
 
 
+@_staged_fit
 def x13_automatic(series, *, frequency=12, start_year=1970, start_period=1,
                   mode="undefined", sigma=None, lower_sigma=1.5,
                   upper_sigma=2.5, msr_policy="jdplus", seasonal=None,
@@ -521,7 +524,7 @@ def x13_automatic(series, *, frequency=12, start_year=1970, start_period=1,
         "td_clustering": td_clustering,
         "use_user_variables": use_user_variables,
     })
-    result = x13_automatic_fit(request)
+    result = yield x13_automatic_fit, (request,)
     attach_x13_td(result, result.get("results"), start_year, start_period, frequency, result["fit"]["log"])
     if result["status"] == "available":
         first = frequency * start_year + start_period - 1
@@ -627,6 +630,7 @@ def seats_from_tramo(series, ssq, effective, estimated, *, frequency=12, start_y
     return _kalos._seats_from_tramo(data, spec)
 
 
+@_staged_fit
 def tramoseats_fit(series, *, template="RSA0", frequency=12, start_year=1990, start_month=1,
                    forecast=-2, backcast=0):
     """Fit RSA0 through RSA5 or RSAfull on monthly or quarterly observations.
@@ -652,9 +656,9 @@ def tramoseats_fit(series, *, template="RSA0", frequency=12, start_year=1990, st
     months = [count if count >= 0 else -frequency * count for count in (spec["backcast"], spec["forecast"])]
     args = (data, spec["start_year"], spec["start_month"], *months)
     if preset == "RSA0":
-        result = _kalos._tramoseats_rsa0(*args, frequency)
+        result = yield _kalos._tramoseats_rsa0, (*args, frequency)
     else:
-        result = _kalos._tramoseats_automatic(*args, frequency, preset)
+        result = yield _kalos._tramoseats_automatic, (*args, frequency, preset)
     first_year, first_period = divmod(frequency * spec["start_year"] + spec["start_month"] - 1 + len(data), frequency)
     result["series_forecast_domain"] = dict(start_year=first_year, start_month=first_period + 1, length=months[1])
     mode = "multiplicative" if result.get("model", {}).get("log") else "additive"

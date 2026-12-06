@@ -9,6 +9,7 @@ The wheel includes the native engine. R is only needed to regenerate R reference
 | Workflow | Python entry points |
 | --- | --- |
 | X-13 adjustment | `x13_fit` for fixed coefficients, `x13_estimated` for stock monthly or quarterly fits, `x13_automatic` for monthly or quarterly automatic fits. `native_x13_fit_automatic` accepts the five explicit R-style specification blocks. |
+| Independent series | `fit_batch` accepts named requests for `x13_estimated`, `x13_automatic` and `tramoseats`. Each outcome carries its fit, status and any error. |
 | TRAMO/SEATS adjustment | `tramoseats_fit` supports monthly and quarterly RSA0 through RSA5 and RSAfull. Use `native_tramo_preprocess` for monthly TR1, TR3 and TRfull preprocessing. |
 | SARIMA inference | `prepare_inputs`, fixed and regression likelihoods, ARMA parameter mapping, optimization, identification, information matrices, residuals, interpolation, forecasts and original-scale prediction moments. |
 | X-11 stages | Filter weights and endpoints, seasonal processing, Henderson trend selection, moving seasonality ratio (MSR) selection and resolution, normalization and initial additive B tables. |
@@ -29,6 +30,22 @@ objective = pykalos.arma_objective_setup(
 fit = pykalos.arma_optimize(objective)
 prediction = pykalos.arma_forecasts(objective, fit["coordinates"])
 original_means = prediction["original_moments"]["means"]
+```
+
+For a panel, set `KALOS_NUM_THREADS` to the desired worker count and
+`OPENBLAS_NUM_THREADS=1` before starting Python. OpenMP-enabled builds run
+independent stock fits concurrently. Each request uses its scalar function's
+keyword arguments. A refused fit retains the engine status in its result.
+
+```python
+requests = {
+    "sales": dict(method="x13_estimated", series=sales, start_year=2000, start_month=1),
+    "prices": dict(method="tramoseats", series=prices, template="RSA3"),
+}
+outcomes = pykalos.fit_batch(requests)
+pending = [key for key, row in outcomes.items() if row["status"] != "success"]
+# After correcting the inputs, retry the affected requests.
+outcomes.update(pykalos.fit_batch({key: requests[key] for key in pending}))
 ```
 
 The TRAMO preprocessing functions use the frozen 23-B contract.
