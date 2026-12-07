@@ -16,6 +16,11 @@ def interrupted_operation(name):
         left, right = [1.] * 100_000, [1.] * 100_000
         def run():
             return pykalos.convolve(left, right)
+    elif name == "fit_batch":
+        data = [250 + i * .1 + 8 * math.sin(i * .54) + math.cos(i * 1.94) for i in range(120)]
+        jobs = {str(i): dict(method="x13_automatic", series=data) for i in range(180)}
+        def run():
+            return pykalos.fit_batch(jobs)
     else:
         data = [2 + math.sin(i / 12) + .3 * math.cos(i * .71) for i in range(3000)]
         blocks = {k: dict(initial=[0.], fixed=[False]) for k in ("ma", "seasonal_ma")}
@@ -43,7 +48,7 @@ def interrupted_operation(name):
 
 class NativeInterrupt(unittest.TestCase):
     def test_caller_receives_interrupt_and_can_reuse_module(self):
-        for name in ("convolve", "estimate_sarima_fixed"):
+        for name in ("convolve", "estimate_sarima_fixed", "fit_batch"):
             with self.subTest(operation=name):
                 env = dict(os.environ, KALOS_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
                 completed = subprocess.run([sys.executable, str(Path(__file__).resolve()), name], timeout=15,

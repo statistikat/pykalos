@@ -1,3 +1,4 @@
+#include "batch.hpp"
 #include "combined_seasonality.hpp"
 #include <kalos/x11_mstats.hpp>
 #include <pybind11/pybind11.h>
@@ -774,6 +775,7 @@ void bind_x11(py::module_&);
 void bind_diagnostics(py::module_&);
 
 PYBIND11_MODULE(_kalos, m) {
+    pykalos_batch::bind(m);
     bind_analysis(m);
     bind_x11(m);
     bind_diagnostics(m);
@@ -902,18 +904,17 @@ PYBIND11_MODULE(_kalos, m) {
         "masked elements to NaN and the core refuses non-finite\n"
         "coefficients. NaN/Inf and empty inputs propagate the core's\n"
         "ValueError policy unchanged. The result is always a Python list.");
-    m.def("_x13_estimated", [](const std::vector<double>& series, int year, int month, const std::string& preset, int error_months, int frequency) {
-        kalos::X13AutomaticFitResult result;
-        {
-            py::gil_scoped_release release;
-            if (preset == "RSA0") result = kalos::x13_estimated_rsa0_at_frequency(series, year, month, frequency);
-            else if (preset == "RSA1") result = kalos::x13_estimated_rsa1_at_frequency(series, year, month, frequency);
-            else if (preset == "RSA2c") result = kalos::x13_estimated_rsa2c_at_frequency(series, year, month, frequency);
-            else throw std::invalid_argument("unknown stock X-13 template");
-        }
-        return estimated_stock_dict(result, error_months);
-    });
-    m.def("x13_automatic_fit", [](py::dict spec) {
+    m.def("_x13_estimated", [](const std::vector<double>& series, int year, int month, const std::string& preset,
+                                 int error_months, int frequency, bool defer) {
+        return pykalos_batch::submit(defer, [=] {
+            if (preset == "RSA0") return kalos::x13_estimated_rsa0_at_frequency(series, year, month, frequency);
+            if (preset == "RSA1") return kalos::x13_estimated_rsa1_at_frequency(series, year, month, frequency);
+            if (preset == "RSA2c") return kalos::x13_estimated_rsa2c_at_frequency(series, year, month, frequency);
+            throw std::invalid_argument("unknown stock X-13 template");
+        }, [error_months](const auto& result) { return estimated_stock_dict(result, error_months); });
+    }, py::arg("series"), py::arg("year"), py::arg("month"), py::arg("preset"), py::arg("error_months"),
+       py::arg("frequency"), py::arg("defer") = false);
+    m.def("x13_automatic_fit", [](py::dict spec, bool defer) {
         // The raw, explicit automatic-spec entry. Every module scalar is
         // required request data here (the core promotes nothing); the sigma
         // policy in particular stays REQUIRED on this path. The family's
@@ -922,13 +923,10 @@ PYBIND11_MODULE(_kalos, m) {
         // fully read (GIL held) into an owned C++ struct before release; the
         // result graph is owned by the call. No core callback runs on Python.
         kalos::X13AutomaticRequest request = build_request(spec);
-        kalos::X13AutomaticFitResult result;
-        {
-            py::gil_scoped_release release;
-            result = kalos::x13_automatic_fit(request);
-        }
-        return automatic_result_dict(result);
-    }, py::arg("request"),
+        return pykalos_batch::submit(defer,
+            [request = std::move(request)] { return kalos::x13_automatic_fit(request); },
+            [](const auto& result) { return automatic_result_dict(result); });
+    }, py::arg("request"), py::arg("defer") = false,
         "Automatic-spec X-13 pipeline (stage Z, item 21-H) on owned buffers.\n"
         "\n"
         "Raw explicit entry: the request dict must carry every decoder-shaped\n"
