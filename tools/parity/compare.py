@@ -6,6 +6,55 @@ import sys
 import pykalos as p
 
 
+TRACE_FIELDS = ("iteration", "evaluations", "value", "gradient_norm", "gradient_error", "step_norm",
+                "function_change", "step_length", "gradient_bound")
+TRACE_DERIVATIVE_COLUMNS = tuple(f"[{i}]" for i, field in enumerate(TRACE_FIELDS)
+                                 if field in {"gradient_norm", "gradient_error", "gradient_bound"})
+
+# Central differences amplify provider rounding. In the AirPassengers parity
+# case, optimizer gradient diagnostics moved by up to 3.04e-9 and information
+# gradients by 3.42e-10. Hessian and propagated covariance entries moved by
+# up to 3.34e-8 relative. These bounds apply only to those fields.
+CROSS_PROVIDER_RELATIVE_FIELDS = {
+    "arma_information.covariance", "arma_information.hessian",
+    "info_df.covariance", "info_df.hessian", "joint.joint_covariance",
+    "forecasts_delta.original_moments.covariance",
+    "interpolation_delta.original_moments.covariance",
+}
+
+
+def cross_provider_comparison(r_info, py_info):
+    if r_info.get("provider") != "R-configured BLAS/LAPACK" or py_info.get("provider") != "OpenBLAS":
+        return False
+    # R can route its Fortran interface to OpenBLAS too. Require evidence
+    # that at least one of its numerical libraries differs from OpenBLAS.
+    lapack = r_info.get("LAPACK")
+    libraries = (r_info.get("BLAS"), lapack.get("library") if isinstance(lapack, dict) else None)
+    for library in libraries:
+        if isinstance(library, str):
+            path = library.lower().replace("\\", "/")
+            name = path.rsplit("/", 1)[-1]
+            if "accelerate.framework/" in path or name.startswith(("librblas.", "librlapack.", "rblas.", "rlapack.")):
+                return True
+    return False
+
+
+def tolerances(path, cross_provider):
+    relative, absolute = 1e-10, 1e-10
+    if not cross_provider:
+        return relative, absolute
+    field = path.partition("[")[0]
+    if field in {"arma_optimize.gradient", "arma_optimize.gradient_error"} or (
+        field == "arma_optimize.trace" and path.count("[") == 2 and path.endswith(TRACE_DERIVATIVE_COLUMNS)
+    ):
+        absolute = 5e-9
+    elif field in {"arma_information.gradient", "info_df.gradient"}:
+        absolute = 5e-10
+    elif field in CROSS_PROVIDER_RELATIVE_FIELDS:
+        relative = 5e-8
+    return relative, absolute
+
+
 def evaluate(a, modules):
     results = {}
 
@@ -172,9 +221,7 @@ def pick(data, path):
     if path == "@one_based_missing":
         return [v + 1 for v in data["missing"]]
     if path == "@trace":
-        keys = ("iteration", "evaluations", "value", "gradient_norm", "gradient_error", "step_norm",
-                "function_change", "step_length", "gradient_bound")
-        return [[row[key] for key in keys] for row in data["trace"]]
+        return [[row[key] for key in TRACE_FIELDS] for row in data["trace"]]
     if path == "@x13_coefficients":
         return dict(zip(("ar", "ma", "sar", "sma"), data["coefficients"], strict=True))
     if path == "@x13_variables":
@@ -203,24 +250,26 @@ def pick(data, path):
     return data
 
 
-def check(a, b, path):
+def check(a, b, path, *, cross_provider=False):
     if isinstance(b, dict) and "values" in b and "missing" in b and not isinstance(a, dict):
         b = masked(b)
     if isinstance(a, dict):
         if not isinstance(b, dict) or not a.keys() <= b.keys() or any(b[k] != [] for k in b.keys() - a.keys()):
             raise ValueError(f"{path} fields differ: {a.keys()} vs {list(b) if isinstance(b, dict) else type(b)}")
-        return sum(check(a[k], b[k], f"{path}.{k}") for k in a)
+        return sum(check(a[k], b[k], f"{path}.{k}", cross_provider=cross_provider) for k in a)
     if isinstance(b, (tuple, list)) and not isinstance(a, list):
         # jsonlite unboxes scalar R vectors, including length-one matrix rows.
         a = [a]
     if isinstance(a, list):
         if not isinstance(b, (list, tuple)) or len(a) != len(b):
             raise ValueError(f"{path} expected length {len(a)}, got {len(b) if hasattr(b, '__len__') else b}")
-        return sum(check(x, y, f"{path}[{i}]") for i, (x, y) in enumerate(zip(a, b)))
+        return sum(check(x, y, f"{path}[{i}]", cross_provider=cross_provider)
+                   for i, (x, y) in enumerate(zip(a, b)))
     if a in (None, "NA", "NaN"):
         equal = b is None or isinstance(b, float) and math.isnan(b)
     elif isinstance(a, (int, float)) and isinstance(b, float):
-        equal = isinstance(b, (float, int)) and math.isclose(a, b, rel_tol=1e-10, abs_tol=1e-10)
+        relative, absolute = tolerances(path, cross_provider)
+        equal = math.isclose(a, b, rel_tol=relative, abs_tol=absolute)
     else:
         equal = a == b
     if not equal:
@@ -235,6 +284,7 @@ def main():
     py, variants = evaluate(data["series"], data["modules"])
     if set(r) != set(py) or set(r) != set(FIELDS):
         raise ValueError("The R exports, Python calls and comparison manifest must agree")
+    cross_provider = cross_provider_comparison(r["core_version"], py["core_version"])
     failures = []
     extra = {
         "forecasts_delta": FIELDS["arma_forecasts"] + " conditional_covariance",
@@ -262,7 +312,8 @@ def main():
         for field in fields.split():
             left, _, right = field.partition("=")
             try:
-                n += check(pick(r[op], left), pick(py[op], right or left), f"{op}.{left}")
+                n += check(pick(r[op], left), pick(py[op], right or left), f"{op}.{left}",
+                           cross_provider=cross_provider)
             except (ValueError, KeyError, TypeError) as exc:
                 failures.append(f"{op}.{field}: {exc}")
         print(f"{op}: {n} matched values")
