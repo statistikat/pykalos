@@ -64,7 +64,9 @@ modules <- list(transform=list(aicc=-2), automodel=list(max_d=2L,max_bd=1L,ub1=1
     check_mu=TRUE,accept_airline=FALSE,ur_limit=.95), regression=list(mean_test_initial=1.96,
     mean_test_final=1,tsig=1))
 auto <- do.call(run,c(list(name="native_x13_fit_automatic",series=a,forecast=4L),modules))
-stopifnot(setequal(names(ref),getNamespaceExports("rkalos")))
+# These newer entry points are validated separately from this paired manifest.
+other_exports <- c("fit_batch", "native_x13_refresh", "native_x13_structure")
+stopifnot(setequal(names(ref), setdiff(getNamespaceExports("rkalos"), other_exports)))
 variants <- list(
     forecasts_delta=arma_forecasts(obj,z,method="delta_profile_ml"),
     interpolation_delta=interpolation_information(obj,z,method="delta_profile_ml"),
