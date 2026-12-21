@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fixed non-log pseudo-additive X-13 fits that returned zero components
+  when their deterministic offsets were zero. The quick and noout cases
+  now preserve the observed X-11 components across forecast horizons.
+
 - `fit_batch()` accepts independent X-13 and TRAMO-SEATS requests keyed by
   series ID and returns each result or error in input order.
 
