@@ -72,6 +72,11 @@ class CombinedSi(unittest.TestCase):
                     tcrate=c["tcrate"], mixed=c["mixed"], balanced=c["balanced"], ljung_box_limit=c["ljung_box_limit"],
                     reduce_va=c["reduce_va"])
                 self.check_diagnostic(fit, facts)
+                if mode == "PseudoAdditive" and base in ("quick", "noout"):
+                    for component, key in (("finalSA", "d11"), ("finalTrend", "d12"), ("finalIrregular", "d13")):
+                        raw = fit["results"][key]
+                        self.assertEqual(fit[component], raw[int(nb):int(nb) + len(c["values"])])
+                    self.assertTrue(any(fit["finalSA"]))
 
     def test_all_stock_calendar_and_estimated_products(self):
         inputs = dict(grouped_records("rsafull-x86_64.txt") + grouped_records("rsafull-late-calendar-x86_64.txt"))

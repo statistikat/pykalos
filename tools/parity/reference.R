@@ -68,6 +68,8 @@ auto <- do.call(run,c(list(name="native_x13_fit_automatic",series=a,forecast=4L)
 other_exports <- c("fit_batch", "native_x13_refresh", "native_x13_structure")
 stopifnot(setequal(names(ref), setdiff(getNamespaceExports("rkalos"), other_exports)))
 variants <- list(
+    pseudo_level=native_x13_fit(a, seasonal=rep("s3x3",12), trend_length=13,
+        mode="pseudo_additive", log=FALSE),
     forecasts_delta=arma_forecasts(obj,z,method="delta_profile_ml"),
     interpolation_delta=interpolation_information(obj,z,method="delta_profile_ml"),
     no_gaps=interpolation_information(arma_objective_setup(a,ma=-.35)),

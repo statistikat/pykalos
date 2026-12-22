@@ -113,6 +113,8 @@ def evaluate(a, modules):
     run("native_x13_estimated_fit", a, template="RSA2c", **date)
     run("native_x13_fit_automatic", a, **modules, first_year=1949, start_period=1, frequency=12, forecast=4)
     variants = {
+        "pseudo_level": p.native_x13_fit(a, seasonal=["s3x3"] * 12, trend_length=13,
+            start_year=1949, mode="pseudo_additive", log=False),
         "forecasts_delta": p.arma_forecasts(obj, z, method="delta_profile_ml"),
         "interpolation_delta": p.interpolation_information(obj, z, method="delta_profile_ml"),
         "automatic_td": p.native_x13_fit_automatic(a, **modules, first_year=1949, start_period=1,
@@ -287,6 +289,7 @@ def main():
     cross_provider = cross_provider_comparison(r["core_version"], py["core_version"])
     failures = []
     extra = {
+        "pseudo_level": FIELDS["native_x13_fit"],
         "forecasts_delta": FIELDS["arma_forecasts"] + " conditional_covariance",
         "interpolation_delta": FIELDS["interpolation_information"] + " conditional_covariance",
         "automatic_td": FIELDS["native_x13_fit_automatic"],
