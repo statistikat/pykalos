@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Updated the bundled Kalos core to `d64423d`. Automatic X-13 fits with
+  many regressors now apply QR reflectors to four columns at a time,
+  preserving the order of arithmetic within each column.
+
 - Fixed non-log pseudo-additive X-13 fits that returned zero components
   when their deterministic offsets were zero. The quick and noout cases
   now preserve the observed X-11 components across forecast horizons.
