@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Updated the bundled Kalos core to `34405b7`. Automatic X-13 fits with
+  many regressors now use packed QR and grouped outlier scans. The core
+  also schedules independent optimizer probes across workers and speeds
+  up the calculation of SARIMA forecast standard errors.
+
 - Updated the bundled Kalos core to `d64423d`. Automatic X-13 fits with
   many regressors now apply QR reflectors to four columns at a time,
   preserving the order of arithmetic within each column.
