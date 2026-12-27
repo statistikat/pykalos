@@ -808,11 +808,12 @@ PYBIND11_MODULE(_kalos, m) {
                                               "tramo_full_initial_calendar", "tramo_residual_trading_days", "estimate_tramo_tr1", "estimate_tramo_tr3", "estimate_tramo_trfull", "seats_extract_wk", "seats_from_tramo",
                                               "tramoseats_fit", "prepare_regression", "prepare_series", "estimate_sarima_fixed");
         result["status"] = "minimal_binding";
+        const auto fit_frequencies = py::make_tuple(4, 12);
         py::dict restricted;
         restricted["schema_version"] = 1;
         restricted["entry_point"] = "pykalos.x13_fit";
         restricted["qualified"] = true;
-        restricted["qualified_frequencies"] = py::make_tuple(4, 12);
+        restricted["qualified_frequencies"] = fit_frequencies;
         restricted["fixed_coefficients_only"] = true;
         restricted["zero_horizons_only"] = true;
         restricted["fixed_seasonal_filters_only"] = true;
@@ -824,7 +825,8 @@ PYBIND11_MODULE(_kalos, m) {
             "minimum_years"_a=3, "raw_tramoseats"_a=true, "restricted_x13_fit"_a=true,
             "automatic_x13_fit"_a=true);
         result["estimated_x13"] = py::dict("entry_point"_a="pykalos.x13_estimated",
-            "templates"_a=py::make_tuple("RSA0", "RSA1", "RSA2c"), "quarterly_templates"_a=py::make_tuple("RSA0", "RSA1", "RSA2c"), "frequency"_a=12, "forecast_months"_a=12,
+            "templates"_a=py::make_tuple("RSA0", "RSA1", "RSA2c"), "quarterly_templates"_a=py::make_tuple("RSA0", "RSA1", "RSA2c"),
+            "qualified_frequencies"_a=fit_frequencies, "frequency"_a=12, "forecast_months"_a=12,
             "series_forecast_stdev"_a=true, "residuals"_a=py::make_tuple("tsres", "ser", "lb", "doornikhansen"));
         py::dict rsa0("modes"_a=py::make_tuple("additive"), "series_forecast_stdev"_a=true,
                       "residuals"_a=py::make_tuple("tsres", "ser", "lb", "doornikhansen"));
@@ -834,13 +836,22 @@ PYBIND11_MODULE(_kalos, m) {
             "additive"_a=py::make_tuple("AO", "LS", "TC"), "multiplicative"_a=py::make_tuple("AO", "LS", "TC"));
         py::dict rsa3("modes"_a=py::make_tuple("additive", "multiplicative"), "series_forecast_stdev"_a=true,
                       "automatic_identification"_a=true, "residuals"_a=py::make_tuple("tsres", "ser", "lb", "doornikhansen"));
-        py::dict rsafull = rsa3.attr("copy")().cast<py::dict>();
-        rsafull["automatic_calendar"] = true;
+        auto with_calendar = [](const py::dict& base, const py::tuple& candidates) {
+            auto spec = base.attr("copy")().cast<py::dict>();
+            spec["automatic_calendar"] = true;
+            spec["calendar"] = candidates;
+            return spec;
+        };
+        const auto working = py::make_tuple("working_days", "leap_year", "easter");
+        const auto trading = py::make_tuple("trading_days", "leap_year", "easter");
+        const auto full = py::make_tuple("working_days", "trading_days", "leap_year", "easter");
+        const auto templates = py::make_tuple("RSA0", "RSA1", "RSA2", "RSA3", "RSA4", "RSA5", "RSAfull");
         result["tramo_seats_fit"] = py::dict(
-            "entry_point"_a="pykalos.tramoseats_fit", "templates"_a=py::make_tuple("RSA0", "RSA1", "RSA2", "RSA3", "RSA4", "RSA5", "RSAfull"),
-            "quarterly_templates"_a=py::make_tuple("RSA0", "RSA1", "RSA2", "RSA3", "RSA4", "RSA5", "RSAfull"),
-            "frequency"_a=12, "complete_series_only"_a=true, "mode"_a="template_dependent",
-            "by_template"_a=py::dict("RSA0"_a=rsa0, "RSA1"_a=rsa1, "RSA2"_a=rsa1, "RSA3"_a=rsa3, "RSA4"_a=rsafull, "RSA5"_a=rsafull, "RSAfull"_a=rsafull),
+            "entry_point"_a="pykalos.tramoseats_fit", "templates"_a=templates, "quarterly_templates"_a=templates,
+            "qualified_frequencies"_a=fit_frequencies, "frequency"_a=12, "complete_series_only"_a=true, "mode"_a="template_dependent",
+            "by_template"_a=py::dict("RSA0"_a=rsa0, "RSA1"_a=rsa1, "RSA2"_a=with_calendar(rsa1, working),
+                "RSA3"_a=rsa3, "RSA4"_a=with_calendar(rsa3, working), "RSA5"_a=with_calendar(rsa3, trading),
+                "RSAfull"_a=with_calendar(rsa3, full)),
             "approximation_retry"_a=true, "approximation_policy"_a="monthly_airline_legacy",
             "series_forecast_stdev"_a=true, "residuals"_a=true,
             "residual_ljung_box"_a=true, "residual_doornik_hansen"_a=true);
@@ -852,6 +863,7 @@ PYBIND11_MODULE(_kalos, m) {
         automatic["x13_automatic_qualified"] = true;
         automatic["sigma_policy_default"] = "legacy";  // maintainer 2026-11-17; applied at the Python wrapper, raw entry stays explicit
         automatic["monthly_only"] = false;
+        automatic["qualified_frequencies"] = fit_frequencies;
         automatic["quarterly_templates"] = py::make_tuple("RSA3", "RSA4", "RSA5c");
         automatic["frequency"] = 12;
         automatic["horizon_envelope"] = "nonnegative period counts or negative annual counts (one year per unit); combined extended length must fit the core index range (21-H.4)";

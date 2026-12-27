@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fit capabilities now list monthly and quarterly frequencies and distinguish
+  the calendar tests for all seven TRAMO–SEATS templates. Automatic X-13
+  frequency errors identify both supported frequencies.
+- The optimizer can certify convergence near a stationary AR(1) boundary
+  using the analytic score when finite differences fail.
+
 - Updated the bundled Kalos core to `34405b7`. Automatic X-13 fits with
   many regressors now use packed QR and grouped outlier scans. The core
   also schedules independent optimizer probes across workers and speeds

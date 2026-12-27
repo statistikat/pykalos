@@ -33,7 +33,7 @@ if HAS_NUMPY:
 CORPUS = load_corpus()
 QUICK = CORPUS["quick"]
 
-MONTHLY_ONLY = "unsupported:x13 automatic fit monthly series only"
+UNSUPPORTED_FREQUENCY = "unsupported:x13 automatic fit monthly or quarterly series only"
 DEFERRED = ("unsupported:x13 automatic fit defers calendar/easter/TD/"
             "user detection (21-I)")
 SPAN_ONLY = "unsupported:x13 automatic fit spans the full series only"
@@ -54,7 +54,7 @@ class IntegerSlotTest(unittest.TestCase):
         from unittest.mock import patch
         with patch.object(pykalos, "x13_automatic_fit", wraps=pykalos.x13_automatic_fit) as fit:
             result = quick_request(frequency=2**31 - 1)
-        self.assertEqual(result["status"], MONTHLY_ONLY)
+        self.assertEqual(result["status"], UNSUPPORTED_FREQUENCY)
         self.assertEqual(fit.call_args.args[0]["seasonal"], [])
 
     def test_invalid_index_protocol_is_not_coerced(self):
@@ -118,13 +118,11 @@ class IntegerSlotTest(unittest.TestCase):
 
     @unittest.skipUnless(HAS_NUMPY, "numpy not installed")
     def test_numpy_integer_scalars_accepted(self):
-        # The documented accepted interop set: numpy integer scalars pass
-        # and the request reaches the CORE (quarterly -> core status, the
-        # cheap pre-fit refusal), proving no boundary TypeError.
+        # A core frequency refusal shows the binding accepted NumPy integers.
         result = quick_request(frequency=np.int64(6), start_period=np.int64(1),
                                backcast=np.int64(0), forecast=np.int64(2),
                                seasonal=["msr"] * 6)
-        self.assertEqual(result["status"], MONTHLY_ONLY)
+        self.assertEqual(result["status"], UNSUPPORTED_FREQUENCY)
         self.assertFalse(result["available"])
 
     @unittest.skipUnless(HAS_NUMPY, "numpy not installed")
@@ -244,15 +242,14 @@ class SeriesTest(unittest.TestCase):
         self.assertIn("mapping", str(ctx.exception))
 
     def test_ordered_iterables_still_accepted(self):
-        # The supported numeric-iterable set is preserved (tuple, generator)
-        # — proven cheaply through the quarterly pre-fit core refusal.
+        # The core checks frequency only after the wrapper accepts the iterable.
         values = list(QUICK["values"])
         kw = dict(start_year=QUICK["first_year"], start_period=QUICK["first_period"],
                   frequency=6, seasonal=["msr"] * 6)
         self.assertEqual(pykalos.x13_automatic(tuple(values), **kw)["status"],
-                         MONTHLY_ONLY)
+                         UNSUPPORTED_FREQUENCY)
         self.assertEqual(pykalos.x13_automatic(iter(values), **kw)["status"],
-                         MONTHLY_ONLY)
+                         UNSUPPORTED_FREQUENCY)
 
     def test_nan_element_keeps_core_finite_status(self):
         broken = list(QUICK["values"])
@@ -276,17 +273,17 @@ class SeriesTest(unittest.TestCase):
     @unittest.skipUnless(HAS_NUMPY, "numpy not installed")
     def test_integer_ndarray_and_readonly_view_accepted(self):
         # Preserved supported inputs: int64 ndarray and a read-only 1-D
-        # float64 view both still reach the core (quarterly keeps it cheap).
+        # float64 view both still reach the core frequency check.
         arr = np.arange(2 * len(QUICK["values"]), dtype=np.int64)
         self.assertEqual(pykalos.x13_automatic(
             arr, start_year=1990, start_period=1, frequency=6,
-            seasonal=["msr"] * 6)["status"], MONTHLY_ONLY)
+            seasonal=["msr"] * 6)["status"], UNSUPPORTED_FREQUENCY)
         ro = np.asarray(QUICK["values"], dtype=np.float64)
         ro.setflags(write=False)
         self.assertEqual(pykalos.x13_automatic(
             ro, start_year=QUICK["first_year"],
             start_period=QUICK["first_period"],
-            frequency=6, seasonal=["msr"] * 6)["status"], MONTHLY_ONLY)
+            frequency=6, seasonal=["msr"] * 6)["status"], UNSUPPORTED_FREQUENCY)
 
 
 def _raw_request(**over):
@@ -406,9 +403,9 @@ class RawBoundaryTest(unittest.TestCase):
         # refusal keeps this fast).
         base = _raw_request(frequency=6, seasonal=["msr"] * 6)
         base["input"] = np.asarray(QUICK["values"])
-        self.assertEqual(pykalos.x13_automatic_fit(base)["status"], MONTHLY_ONLY)
+        self.assertEqual(pykalos.x13_automatic_fit(base)["status"], UNSUPPORTED_FREQUENCY)
         base["input"] = np.arange(len(QUICK["values"]), dtype=np.int64) + 100
-        self.assertEqual(pykalos.x13_automatic_fit(base)["status"], MONTHLY_ONLY)
+        self.assertEqual(pykalos.x13_automatic_fit(base)["status"], UNSUPPORTED_FREQUENCY)
 
     def test_float_and_bool_integers_refused_raw(self):
         for kw in ({"frequency": 12.9}, {"frequency": True}, {"forecast": 0.9},
@@ -425,7 +422,7 @@ class RawBoundaryTest(unittest.TestCase):
                             backcast=np.int64(0), forecast=np.int64(2),
                             outlier_max_round=np.int64(30),
                             outlier_max_outliers=np.int64(30))
-        self.assertEqual(pykalos.x13_automatic_fit(base)["status"], MONTHLY_ONLY)
+        self.assertEqual(pykalos.x13_automatic_fit(base)["status"], UNSUPPORTED_FREQUENCY)
 
     def test_span_endpoints_checked_raw(self):
         for bad in ((0, 5, 9), (0.9, 5.9), "12", (1,), (True, 5)):
@@ -464,7 +461,7 @@ class CoreStatusPinnedTest(unittest.TestCase):
         # frequency=6 is WELL-FORMED but unsupported: it must reach the
         # core and keep the verbatim status (never a boundary TypeError).
         result = quick_request(frequency=6, seasonal=["msr"] * 6)
-        self.assertEqual(result["status"], MONTHLY_ONLY)
+        self.assertEqual(result["status"], UNSUPPORTED_FREQUENCY)
         self.assertFalse(result["available"])
 
     def test_deferred_detection_flags_keep_core_status(self):

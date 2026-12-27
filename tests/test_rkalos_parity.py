@@ -69,6 +69,44 @@ class PublicWorkflows(unittest.TestCase):
                 self.assertAlmostEqual(fit["residuals"]["lb"]["value"], lb, places=5)
                 self.assertIn("td.ftest.sa", fit["diagnostics"])
 
+    def test_near_unit_root_ar1(self):
+        values = [100 + math.sin(i / 3) for i in range(1, 121)]
+        objective = kalos.arma_objective_setup(
+            values, start=(2000, 1), frequency=12, ar=[None], initial={"ar": [.2]})
+        fit = kalos.arma_optimize(objective)
+        self.assertEqual(fit["status"], "converged_gradient")
+        self.assertTrue(fit["converged"] and fit["success"])
+        self.assertAlmostEqual(fit["final"]["parameters"]["coefficients"][0][0],
+                               .9999973335004856, delta=1e-12)
+        self.assertEqual(fit["difference_schemes"], ["analytic_ar1"])
+        self.assertLessEqual(abs(fit["gradient"][0]) + fit["gradient_error"][0], 1e-5)
+        self.assertLess(fit["final"]["value"], fit["initial"]["value"])
+
+    def test_stock_capabilities(self):
+        caps = kalos.capabilities()
+        for key in ("restricted_fit", "automatic", "estimated_x13", "tramo_seats_fit"):
+            self.assertEqual(caps[key]["qualified_frequencies"], (4, 12))
+        for key in ("estimated_x13", "tramo_seats_fit"):
+            self.assertEqual(caps[key]["quarterly_templates"], caps[key]["templates"])
+        specs = caps["tramo_seats_fit"]["by_template"]
+        self.assertEqual(tuple(specs), caps["tramo_seats_fit"]["templates"])
+        self.assertNotIn("calendar", specs["RSA1"])
+        self.assertNotIn("calendar", specs["RSA3"])
+        for template in ("RSA2", "RSA4", "RSA5", "RSAfull"):
+            days = {"RSA5": ("trading_days",), "RSAfull": ("working_days", "trading_days")}
+            self.assertEqual(specs[template]["calendar"],
+                             days.get(template, ("working_days",)) + ("leap_year", "easter"))
+            self.assertEqual(specs[template].get("automatic_identification", False), template != "RSA2")
+
+    def test_quarterly_fixed_fit(self):
+        data = [20 + (i % 7) * (i % 5) + i / 4 for i in range(1, 145)]
+        fit = kalos.x13_fit(data, frequency=4, start_period=2, seasonal=["s3x9"] * 4, trend_length=5)
+        self.assertEqual(fit["status"], "available")
+        self.assertEqual((fit["frequency"], fit["start_period"]), (4, 2))
+        self.assertEqual(len(fit["finalSA"]), len(data))
+        self.assertAlmostEqual(fit["finalSA"][0], 19.411610700366374, places=10)
+        self.assertAlmostEqual(fit["finalSA"][-1], 70.08923639814753, places=10)
+
     def test_quarterly_stock_presets(self):
         _, *data = (EVIDENCE / "x13-refusal-jvm-profiles" / "air.csv").read_text().splitlines()
         months = list(map(float, data))

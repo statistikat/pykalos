@@ -1,4 +1,8 @@
-# pykalos implementation changes needed
+# pykalos implementation review archive
+
+All five November review items were resolved. The original findings and
+checks below document that review. See the [README](README.md) for current
+capabilities and the [core lock](core.lock.json) for the bundled revision.
 
 Implementation and tests checked 2026-11-23 with Kalos pinned to `cb5c2de` after the 23-F.4 checkpoint. `src/pykalos` owns the Python API and defaults, `bindings` translates to the C++ request and result, and `vendor` holds the locked core and evidence. Refresh generated sources with `tools/sync-core.py` when adopting core fixes.
 Refreshed 2026-11-27 on Linux at commit `23bef33` (core `6fee68c`); all five review items remain fixed and were re-certified through every subsequent re-pin. The historical verification section is retained as recorded.
