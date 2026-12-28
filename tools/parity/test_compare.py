@@ -1,9 +1,22 @@
 import unittest
 
-from compare import check, cross_provider_comparison
+from compare import check, cross_provider_comparison, pick, seats_fields
 
 
 class ProviderComparisons(unittest.TestCase):
+    def test_seats_diagnostics_are_required_except_for_archives(self):
+        old = {"diagnostics": {"combined_seasonality": {}}}
+        current = {"diagnostics": {"seats_wk": {"cross_correlation": {"p_value": 0.1}}}}
+        field = seats_fields(old, archived=False).strip()
+        with self.assertRaises(KeyError):
+            pick(old, field)
+        self.assertEqual(seats_fields(old, archived=True), "")
+        with self.assertRaises(ValueError):
+            seats_fields(current, archived=True)
+        with self.assertRaisesRegex(ValueError, "cross_correlation.p_value"):
+            check(pick(current, field), {"cross_correlation": {"p_value": 0.100000003}},
+                  f"seats_RSA3.{field}", cross_provider=True)
+
     def test_only_known_distinct_providers_enable_exception(self):
         openblas = {"provider": "OpenBLAS"}
         r = {"provider": "R-configured BLAS/LAPACK"}

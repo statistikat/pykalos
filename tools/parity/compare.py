@@ -1,4 +1,5 @@
 """Compare the installed Python wheel to reference.R output. Run with the JSON path."""
+import argparse
 import json
 import math
 import sys
@@ -279,8 +280,21 @@ def check(a, b, path, *, cross_provider=False):
     return 1
 
 
+def seats_fields(reference, archived):
+    if not archived:
+        return " diagnostics.seats_wk"
+    if "seats_wk" in reference.get("diagnostics", {}):
+        raise ValueError("Archived mode is only for references predating SEATS WK diagnostics")
+    return ""
+
+
 def main():
-    with open(sys.argv[1]) as f:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("reference")
+    parser.add_argument("--legacy-seats", action="store_true",
+                        help="Replay archived R exports predating the SEATS WK diagnostics")
+    args = parser.parse_args()
+    with open(args.reference) as f:
         data = json.load(f)
     r = data["reference"]
     py, variants = evaluate(data["series"], data["modules"])
@@ -311,6 +325,8 @@ def main():
     r.update(data["variants"])
     py.update(variants)
     for op, fields in (FIELDS | extra).items():
+        if op.startswith("seats_") or op == "native_tramoseats_fit":
+            fields += seats_fields(r[op], args.legacy_seats)
         n = 0
         for field in fields.split():
             left, _, right = field.partition("=")
