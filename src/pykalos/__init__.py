@@ -579,7 +579,8 @@ def seats_extract_wk(series, innovation_variance, *, frequency=12, start_year=19
     """Extract dated initial and final WK rows for a fixed monthly or quarterly SARIMA model.
 
     Each row carries component, information, one-based start month, start year,
-    and owned values. Negative horizons are in years. The core reports its
+    and owned values. Successful fits include diagnostics["seats_wk"] for the
+    observed initial components. Negative horizons are in years. The core reports its
     named refusals for unsupported models, estimators and approximation paths.
     """
     spec = locals().copy()
@@ -604,7 +605,8 @@ def seats_from_tramo(series, ssq, effective, estimated, *, frequency=12, start_y
     squares, effective observations and number of estimated parameters. Each
     outlier mapping contains type (AO, LS or TC), zero-based observed position
     and coefficient. A TC uses the stock monthly decay of 0.7. The result
-    includes initial, final WK and merged rows.
+    includes initial, final WK and merged rows. Successful decompositions
+    include diagnostics["seats_wk"] for the observed initial components.
     """
     spec = locals().copy()
     data = _seats_model(spec.pop("series"), spec, "seats_from_tramo")
@@ -640,6 +642,8 @@ def tramoseats_fit(series, *, template="RSA0", frequency=12, start_year=1990, st
     trading days, leap-year and Easter effects. Each returns
     observed finals, dated component rows and fitted preprocessing residuals.
     The fits report residual tests and original-series forecast errors.
+    Successful fits report the seasonal and irregular variance tests and
+    their cross-correlation test under diagnostics["seats_wk"].
     Horizon counts are periods when nonnegative and years when negative.
     """
     if not isinstance(template, str):

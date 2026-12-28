@@ -87,6 +87,17 @@ and merged components. Use `fit["finalSA"]`, `fit["finalTrend"]`,
 `fit["series_forecast_stdev"]` contains the preprocessing model’s original-series
 standard errors on `fit["series_forecast_domain"]`; `Series/StdevForecast`
 rows contain the independently estimated WK errors.
+
+Successful fits for all seven templates, `seats_extract_wk` and
+`seats_from_tramo` expose three Wiener–Kolmogorov tests under
+`fit["diagnostics"]["seats_wk"]`. The keys are `seasonal_variance`,
+`irregular_variance` and `cross_correlation`. The tests use the observed
+initial components on the model scale, excluding forecasts and backcasts.
+Each test reports `status`, the sample size `n`, `estimate`, `theory`,
+`standard_error` and `p_value`. Check for `status == "available"` before
+using a p-value. Undefined numbers are `None`. For example, a missing
+seasonal component leaves the irregular variance test available on its own.
+
 The preprocessing residuals are in `fit["residuals"]`, with their start year
 and period, the residual vector (`tsres`), its standard error (`ser`) and
 the Ljung–Box test (`lb`). This test uses 24 monthly or 16 quarterly lags.

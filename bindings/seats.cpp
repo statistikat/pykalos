@@ -6,6 +6,7 @@
 #include <kalos/arma_diagnostics.hpp>
 #include <kalos/calendar_generation.hpp>
 #include <kalos/numerics.hpp>
+#include <cmath>
 #include <optional>
 #include <limits>
 
@@ -25,13 +26,32 @@ py::list components(const std::vector<kalos::seats_component_series>& rows) {
     return result;
 }
 
-py::dict extraction(const kalos::seats_extract_wk_result& wk) {
-    return py::dict("status"_a=wk.fact("status"), "initial"_a=components(wk.initial_components()),
-                    "final"_a=components(wk.final_components()));
+py::dict wk_test(const kalos::seats_wk_test& test) {
+    auto number = [](double value) -> py::object {
+        return std::isfinite(value) ? py::cast(value) : py::none();
+    };
+    return py::dict("status"_a=test.status, "n"_a=test.n,
+                    "estimate"_a=number(test.estimate), "theory"_a=number(test.theory),
+                    "standard_error"_a=number(test.standard_error), "p_value"_a=number(test.p_value));
 }
 
-py::dict decomposition(const kalos::tramo_seats_pipeline_result& output) {
-    auto result = extraction(output.extraction);
+py::dict extraction(const kalos::seats_extract_wk_result& wk, py::dict diagnostics = py::dict()) {
+    const auto status = wk.fact("status");
+    py::dict result("status"_a=status, "initial"_a=components(wk.initial_components()),
+                    "final"_a=components(wk.final_components()));
+    if (status == "ok") {
+        const auto& tests = wk.wk_diagnostics;
+        diagnostics["seats_wk"] = py::dict(
+            "seasonal_variance"_a=wk_test(tests.seasonal_variance),
+            "irregular_variance"_a=wk_test(tests.irregular_variance),
+            "cross_correlation"_a=wk_test(tests.cross_correlation));
+    }
+    if (!diagnostics.empty()) result["diagnostics"] = std::move(diagnostics);
+    return result;
+}
+
+py::dict decomposition(const kalos::tramo_seats_pipeline_result& output, py::dict diagnostics = py::dict()) {
+    auto result = extraction(output.extraction, std::move(diagnostics));
     result["merged"] = components(output.finals);
     result["effective_backcast"] = output.effective_backcast;
     result["effective_forecast"] = output.effective_forecast;
@@ -250,10 +270,10 @@ void bind_seats(py::module_& module) {
             result["series_forecast_stdev_status"] = errors.status;
             result["series_forecast_stdev"] = errors.standard_errors;
             result["preprocessing_status"] = result["status"];
-            result.attr("update")(decomposition(output.decomposition));
-            result["model_changed"] = output.decomposition.extraction.model_changed;
-            result["diagnostics"] = pykalos_diagnostics::seasonality(kalos::seats_si_seasonality(
+            auto diagnostics = pykalos_diagnostics::seasonality(kalos::seats_si_seasonality(
                 output.decomposition.extraction.final_components(), frequency, output.preprocessing.log));
+            result.attr("update")(decomposition(output.decomposition, std::move(diagnostics)));
+            result["model_changed"] = output.decomposition.extraction.model_changed;
             if (include_calendar) {
                 result["calendar_effect_forecast"] = py::list();
                 for (const auto& row : output.decomposition.finals) {
@@ -285,13 +305,13 @@ void bind_seats(py::module_& module) {
         }, [=](const auto& fitted) {
             const auto& output = fitted.first;
             const auto& errors = fitted.second;
-            auto result = decomposition(output.decomposition);
+            auto diagnostics = pykalos_diagnostics::seasonality(kalos::seats_si_seasonality(
+                output.decomposition.extraction.final_components(), frequency, output.preprocessing.model.log));
+            auto result = decomposition(output.decomposition, std::move(diagnostics));
             result["series_forecast_stdev_status"] = errors.status;
             result["series_forecast_stdev"] = errors.standard_errors;
             const auto& fit = output.preprocessing;
             const auto& model = fit.model;
-            result["diagnostics"] = pykalos_diagnostics::seasonality(kalos::seats_si_seasonality(
-                output.decomposition.extraction.final_components(), frequency, model.log));
             const auto& observed = fit.residuals;
             result["residuals"] = residuals(observed.start_year, observed.start_month, observed.values, observed.standard_error, 2, frequency);
             result["model"] = py::dict(

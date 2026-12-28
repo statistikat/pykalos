@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Monthly and quarterly SEATS results now include native Wiener–Kolmogorov
+  diagnostics for seasonal variance, irregular variance and cross-correlation.
 - Fit capabilities now list monthly and quarterly frequencies and distinguish
   the calendar tests for all seven TRAMO–SEATS templates. Automatic X-13
   frequency errors identify both supported frequencies.

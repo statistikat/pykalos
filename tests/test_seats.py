@@ -93,6 +93,7 @@ class SeatsOracle(unittest.TestCase):
                     continue
                 result = pykalos.seats_extract_wk(**options)
                 self.assertEqual([result["status"]], facts[cid, "status"])
+                self.assertEqual("diagnostics" in result, result["status"] == "ok")
                 for phase, key in (("initial", "init"), ("final", "final")):
                     expected = facts[cid, key] if result["status"] == "ok" else []
                     self.assertEqual(len(result[phase]), len(expected))
@@ -140,6 +141,77 @@ class SeatsOracle(unittest.TestCase):
                                 (dict(outliers=[dict(type="AO", position=-1, coefficient=1.)]), "position")):
             with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, reason):
                 pykalos.seats_from_tramo(**(options | changes))
+
+
+class SeatsDiagnostics(unittest.TestCase):
+    """JDemetra+ 3.9.0 SeatsTests.wkDiagnostics on AirPassengers."""
+
+    @classmethod
+    def setUpClass(cls):
+        _, *data = (EVIDENCE / "x13-refusal-jvm-profiles" / "air.csv").read_text().splitlines()
+        cls.air = list(map(float, data))
+
+    def test_rsa0_observed_sample_and_fitted_model(self):
+        fit = pykalos.tramoseats_fit(self.air, start_year=1949)
+        expected = {
+            "seasonal_variance": (133, .969469543797566, .801074020669041, .246103119476293, .493818690096755),
+            "irregular_variance": (144, .044581880030827, .047948813544774, .007522273143688, .654445352427223),
+            "cross_correlation": (133, .058595148575801, .065431443011256, .054330332112063, .899867823514245),
+        }
+        tests = fit["diagnostics"]["seats_wk"]
+        self.assertEqual(tests.keys(), expected.keys())
+        fields = ("estimate", "theory", "standard_error", "p_value")
+        for name, (n, *values) in expected.items():
+            test = tests[name]
+            self.assertEqual(set(test), {"status", "n", *fields})
+            self.assertEqual((test["status"], test["n"]), ("available", n))
+            for key, value in zip(fields, values, strict=True):
+                self.assertAlmostEqual(test[key], value, delta=1e-8, msg=f"{name}.{key}")
+
+        model, likelihood = fit["model"], fit["likelihood"]
+        options = dict(start_year=1949, d=1, bd=1, theta=model["theta"], btheta=model["btheta"], forecast=0)
+        raw = pykalos.seats_extract_wk(self.air, model["innovation_variance"], **options)
+        bridge = pykalos.seats_from_tramo(self.air, likelihood["ssq"], likelihood["effective"],
+                                           likelihood["estimated"], **options)
+        for result in (raw, bridge):
+            self.assertEqual(result["diagnostics"]["seats_wk"], tests)
+
+    def test_stock_p_values_and_sibling_diagnostics(self):
+        for template, seasonal, irregular, cross in (
+            ("RSA1", .424658880426624, .604646132680151, .888638630001313),
+            ("RSA2", .691740568136080, .436653142903066, .699825865738659),
+            ("RSA3", .418629208340947, .643605427742696, .893691961430007),
+            ("RSA4", .603455678593950, .589765714370172, .657914754673486),
+            ("RSA5", .418629208340947, .643605427742696, .893691961430007),
+            ("RSAfull", .586761916555299, .575978642763878, .645758256957604),
+        ):
+            with self.subTest(template=template):
+                fit = pykalos.tramoseats_fit(self.air, start_year=1949, template=template)
+                diagnostics = fit["diagnostics"]
+                self.assertIn("combined_seasonality", diagnostics)
+                self.assertIn("td.ftest.sa", diagnostics)
+                tests = diagnostics["seats_wk"]
+                self.assertAlmostEqual(tests["seasonal_variance"]["p_value"], seasonal, delta=1e-8)
+                self.assertAlmostEqual(tests["irregular_variance"]["p_value"], irregular, delta=1e-8)
+                self.assertAlmostEqual(tests["cross_correlation"]["p_value"], cross, delta=1e-8)
+
+    def test_quarterly(self):
+        totals = [sum(self.air[i:i+3]) for i in range(0, len(self.air), 3)]
+        fit = pykalos.tramoseats_fit(totals, start_year=1949, frequency=4, template="RSA3", forecast=4)
+        tests = fit["diagnostics"]["seats_wk"]
+        for name, n, p in (("seasonal_variance", 45, .815247313109145),
+                           ("irregular_variance", 48, .522497520188935),
+                           ("cross_correlation", 45, .982091007436025)):
+            self.assertEqual(tests[name]["n"], n)
+            self.assertAlmostEqual(tests[name]["p_value"], p, delta=1e-8)
+
+    def test_missing_seasonal_component(self):
+        result = pykalos.seats_extract_wk(self.air, 1, d=1, theta=[-.3], mean_correction=False)
+        tests = result["diagnostics"]["seats_wk"]
+        self.assertEqual(tests["irregular_variance"]["status"], "available")
+        for key in ("seasonal_variance", "cross_correlation"):
+            self.assertEqual(tests[key], dict(status="unavailable", n=0, estimate=None,
+                                              theory=None, standard_error=None, p_value=None))
 
 
 def check_hex_rows(test, actual, records):
