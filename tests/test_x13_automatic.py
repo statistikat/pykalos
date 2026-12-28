@@ -203,7 +203,7 @@ class BoundarySurfaceTest(unittest.TestCase):
 
         cases = [
             ({"frequency": 6, "seasonal": ["msr"] * 6},
-             "unsupported:x13 automatic fit monthly series only"),
+             "unsupported:x13 automatic fit monthly or quarterly series only"),
             ({"use_user_variables": True},
              "unsupported:x13 automatic fit defers calendar/easter/TD/user detection (21-I)"),
             ({"use_calendar_detection": True},

@@ -1,19 +1,25 @@
 # pykalos
 
-Python bindings for the Kalos seasonal-adjustment engine. This version uses the same
-Kalos commit as rkalos 0.1.0.9052, `87ebc367f0ea5520e442c2839c1eeaf8eed9729a`.
-The wheel includes the native engine. R is only needed to regenerate R reference values.
+Python bindings for the [Kalos](https://github.com/statistikat/kalos)
+seasonal-adjustment engine. The wheel includes the native engine. Its
+[core lock](core.lock.json) records the source revision. Check the installed
+revision with `pykalos.core_version()["commit"]`. R is needed only to
+regenerate R reference values.
 
 ## Public workflows
 
 | Workflow | Python entry points |
 | --- | --- |
-| X-13 adjustment | `x13_fit` for fixed coefficients, `x13_estimated` for stock monthly or quarterly fits, `x13_automatic` for monthly or quarterly automatic fits. `native_x13_fit_automatic` accepts the five explicit R-style specification blocks. |
+| X-13 adjustment | `x13_fit` for fixed monthly or quarterly fits, `x13_estimated` for stock monthly or quarterly fits, `x13_automatic` for monthly or quarterly automatic fits. `native_x13_fit_automatic` accepts the five explicit R-style specification blocks. |
 | Independent series | `fit_batch` accepts named requests for `x13_estimated`, `x13_automatic` and `tramoseats`. Each outcome carries its fit, status and any error. |
 | TRAMO/SEATS adjustment | `tramoseats_fit` supports monthly and quarterly RSA0 through RSA5 and RSAfull. Use `native_tramo_preprocess` for monthly TR1, TR3 and TRfull preprocessing. |
 | SARIMA inference | `prepare_inputs`, fixed and regression likelihoods, ARMA parameter mapping, optimization, identification, information matrices, residuals, interpolation, forecasts and original-scale prediction moments. |
 | X-11 stages | Filter weights and endpoints, seasonal processing, Henderson trend selection, moving seasonality ratio (MSR) selection and resolution, normalization and initial additive B tables. |
 | Diagnostics | `monthly_adjusted_seasonality` and `native_residual_trading_days_tests`. Successful estimated X-13 fits also return the M-statistics and irregular forecast. |
+
+The fit descriptors in `pykalos.capabilities()` list supported periods per
+year in `qualified_frequencies`. Where present, the legacy `frequency` field
+retains the monthly value of 12. Use `frequency=4` for quarterly fits.
 
 Pass ordinary Python sequences. Supply the calendar explicitly with one-based months
 or quarters. Row positions in the returned dictionaries are zero-based. A filtered
@@ -73,7 +79,7 @@ TR1 preprocessing of a complete monthly series. Its result gives the fitted
 model, regression variables in model order with zero-based outlier positions,
 likelihood statistics and dated residuals.
 
-For complete monthly observations, `tramoseats_fit(series, start_year=1990,
+For complete monthly or quarterly observations, `tramoseats_fit(series, start_year=1990,
 start_month=1)` estimates the RSA0 template from the original series. It
 returns the fitted airline MA coefficients, mean, likelihood and dated WK
 and merged components. Use `fit["finalSA"]`, `fit["finalTrend"]`,
@@ -82,18 +88,19 @@ and merged components. Use `fit["finalSA"]`, `fit["finalTrend"]`,
 standard errors on `fit["series_forecast_domain"]`; `Series/StdevForecast`
 rows contain the independently estimated WK errors.
 The preprocessing residuals are in `fit["residuals"]`, with their start year
-and month, the residual vector (`tsres`), its standard error (`ser`) and
-the 24-lag independence test (`lb`). The test returns `value`, `pvalue`,
-`df` and `lags`. Up to 24 residuals give an undefined independence statistic and probability.
+and period, the residual vector (`tsres`), its standard error (`ser`) and
+the Ljung–Box test (`lb`). This test uses 24 monthly or 16 quarterly lags.
+It returns `value`, `pvalue`, `df` and `lags`. The statistic and probability are
+undefined when the number of residuals does not exceed the lag count.
 The Doornik–Hansen normality test is returned as `doornikhansen` and is
 `None` when there are at most seven fitted residuals.
 Use `tramoseats_fit(series, template="RSA1", ...)` for the stock transformation
-and outlier detection followed by monthly SEATS. The result includes the TR1
+and outlier detection followed by SEATS. The result includes the TR1
 preprocessing record, product model-change flag, dated components and
 forecasts. `series_forecast_stdev` gives the original-series forecast errors
 with fitted drift and outlier uncertainty, including the lognormal scale
 conversion on multiplicative fits. Raw RSA1 and standalone TR1 both return the fitted residual scale,
-24-lag Ljung–Box test and Doornik–Hansen test. `capabilities()["tramo_seats_fit"]["by_template"]` lists the
+Ljung–Box test and Doornik–Hansen test. `capabilities()["tramo_seats_fit"]["by_template"]` lists the
 qualified uncertainty and residual fields for each template. For RSA1,
 `restored_outliers_by_mode` lists the outliers supported by each decomposition
 mode. An unsupported fitted outlier raises `ValueError`. `estimate_tramo_tr1`
@@ -103,12 +110,17 @@ Use `estimate_tramo_tr3(series, start_year=..., start_month=...)` for automatic
 monthly TR3 SARIMA identification, or `tramoseats_fit(series, template="RSA3", ...)`
 for its SEATS decomposition. Both return the chosen orders, coefficients,
 registered effects, likelihood and dated full residuals, including their standard
-error, 24-lag independence test and Doornik–Hansen normality test. The
+error, Ljung–Box test and Doornik–Hansen normality test. The
 independence test uses the fitted ARMA orders for the degrees of freedom.
 RSA3 reports original-series forecast standard errors from the automatically
 selected model and its estimated regression effects. The log-mode uncertainty
 uses the lognormal transformation back to the observation scale.
 Model selection outside the supported controller rounds raises `ValueError`.
+
+RSA2 adds working-day, leap-year and Easter tests to RSA1. RSA4 adds these
+tests to RSA3. RSA5 uses trading days in place of working days. RSAfull
+considers both day groupings. The `calendar` field in each template descriptor
+lists candidate effects. The fitted model reports the selected terms.
 
 `estimate_tramo_trfull(series, start_year=..., start_month=...)` fits the stock
 monthly TRfull preprocessing model. `tramoseats_fit(series, template="RSAfull", ...)`
@@ -130,7 +142,7 @@ years and positive horizons for periods. The default forecast is two years.
 Legacy approximation covers the monthly airline retry and the mean-free
 (2,1,0)(1,1,0) seasonal re-estimation used in the mixed AO/LS fitted models.
 
-For the stock estimated monthly X-13 model, call `x13_estimated(series,
+For stock estimated monthly or quarterly X-13, call `x13_estimated(series,
 template="RSA0", start_year=1949, start_month=1)`. Use `template="RSA1"`
 for automatic transformation and outlier detection, or `template="RSA2c"` to
 select working days and the Easter window. The RSA2c `calendar` field gives
@@ -140,7 +152,7 @@ MSR filter, eight extended X-11 tables, observation-domain final components,
 and one year of original-series, adjusted and trend forecasts.
 
 For a fixed quarterly or monthly model, call `x13_fit` with explicit seasonal
-filters and Henderson length. The result includes the captured preadjustment
+filters (one per period), a fixed Henderson length and zero horizons. The result includes the captured preadjustment
 tables, the X-11 tables consumed by the restore, all nine finals and the
 seasonally adjusted, trend and irregular components. Supply fixed regression
 coefficients and their model-ordered columns when needed.

@@ -1,6 +1,16 @@
 # pykalos implementation status
 
-The installed Python package provides monthly raw TRAMO/SEATS RSA0, RSA1, RSA3 and RSAfull, including fitted residual diagnostics and original-series forecast uncertainty. RSAfull also returns the selected calendar and observed and forecast effects. Stock estimated monthly X-13 covers RSA0, RSA1 and RSA2c with dated residuals, observed products and one year of forecasts. Fixed-coefficient and explicit automatic X-13, fixed-order SARIMA estimation, transformation and regression preparation, and fixed WK and fitted-model SEATS operations remain available. The public combined SI test is exposed on raw TRAMO and X-13 products. The dated entries below record the scope and evidence for each checkpoint.
+The [README](README.md) describes the current workflows. The
+[core lock](core.lock.json) identifies the bundled Kalos revision.
+Fixed, automatic and estimated X-13 and all seven TRAMO–SEATS templates
+support monthly and quarterly data. Standalone TRAMO preprocessing
+supports monthly TR1, TR3 and TRfull.
+
+The wheel includes the native engine. Source builds link LP64 OpenBLAS
+and support external and bundled providers.
+
+The entries below record earlier checkpoints. Version numbers, pending work
+and test counts describe the code at each checkpoint.
 
 ## M5 checkpoint after the TRAMO preprocessing assembly (2026-11-23)
 
