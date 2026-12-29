@@ -9,6 +9,17 @@ namespace pykalos_records {
 namespace py = pybind11;
 using namespace pybind11::literals;
 
+// Regression covariance blocks are stored as flat, row-major vectors.
+inline py::list square_rows(const std::vector<double>& values, std::size_t n) {
+    if (values.size() != n * n) throw std::logic_error("incomplete covariance matrix");
+    py::list rows;
+    for (std::size_t i = 0; i < n; ++i) {
+        const auto first = values.begin() + i * n;
+        rows.append(std::vector<double>(first, first + n));
+    }
+    return rows;
+}
+
 inline py::list matrix_rows(const kalos::DenseMatrix& matrix) {
     py::list rows;
     for (std::size_t i = 0; i < matrix.rows(); ++i) {
@@ -20,7 +31,8 @@ inline py::list matrix_rows(const kalos::DenseMatrix& matrix) {
 }
 
 inline py::dict record(const kalos::MaskedSeries& series) {
-    return py::dict("values"_a=series.values, "missing"_a=series.missing);
+    return py::dict("values"_a=series.values,
+                    "missing"_a=std::vector<bool>(series.missing.begin(), series.missing.end()));
 }
 
 template<class Range, class Convert>

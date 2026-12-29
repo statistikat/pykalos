@@ -56,6 +56,8 @@ ts <- run("native_tramoseats_fit", a, "RSA5", forecast=4)
 pre <- run("native_tramo_preprocess", a, "TRfull")
 fit <- run("native_x13_fit", a, seasonal=rep("s3x3",12), trend_length=13)
 est <- run("native_x13_estimated_fit", a, "RSA2c")
+peaks <- run("seasonal_spectral_peaks", est$residuals$tsres)
+fitted <- run("fitted_arma_information", est)
 modules <- list(transform=list(aicc=-2), automodel=list(max_d=2L,max_bd=1L,ub1=1/1.0309278350515465,
     ub2=1/1.1363636363636365,cancel=.1,precision=1e-7,models_count=5L,max_p=2L,max_q=2L,
     max_bp=1L,max_bq=1L,balanced=FALSE,mixed=TRUE,accept_white_noise=FALSE,eps=1e-7),
@@ -88,11 +90,29 @@ variants$regressors <- regression_likelihood(x,regressors=regressors,ma=-.35,var
     transformation="log",estimation_start=c(1950,2),estimation_end=c(1959,9))
 variants$automatic_td <- do.call(native_x13_fit_automatic, c(list(series=a,forecast=4L,
     trading_days=TRUE,td_clustering=8L,easter=TRUE), modules))
+variants$peaks_quarterly <- seasonal_spectral_peaks(native_x13_estimated_fit(UKgas, "RSA0")$residuals$tsres)
+variants$arma_tramo <- fitted_arma_information(pre)
+variants$arma_seats <- fitted_arma_information(ts)
+variants$arma_automatic <- fitted_arma_information(auto)
+variants$seats_kalman <- seats_extract_wk(a, 2, d=1, bd=1, theta=-.5, btheta=-.4,
+                                         method="kalman_smoother")
+gaps <- replace(a, c(13, 16, 19, 20, 30), NA_real_)
+variants$gaps_stock <- native_x13_estimated_fit(gaps, "RSA0")
+variants$gaps_auto <- do.call(native_x13_fit_automatic, c(list(series=gaps,forecast=4L), modules))
+variants$seats_gaps <- native_tramoseats_fit(gaps, "RSA0", forecast=4)
+variants$gaps_tramo <- native_tramo_preprocess(gaps, "TR1")
+span <- modules
+span$outliers <- c(list(span=c(11L, 81L), types="AO"), span$outliers)
+span$outliers$used <- TRUE
+variants$limited_span <- do.call(native_x13_fit_automatic,
+    c(list(series=replace(a,81,a[81]+300),forecast=4L), span))
 q <- window(aggregate(a,nfrequency=4),start=c(1950,2))
 for (preset in c("RSA0","RSA1","RSA2","RSA3","RSA4","RSA5","RSAfull"))
     variants[[paste0("seats_",preset)]] <- native_tramoseats_fit(q,preset,forecast=4)
 for (preset in c("RSA0","RSA1","RSA2c"))
     variants[[paste0("x13_",preset)]] <- native_x13_estimated_fit(q,preset)
+variants$arma_tr0 <- fitted_arma_information(variants$seats_RSA0)
+variants$arma_quarterly <- fitted_arma_information(variants$x13_RSA0)
 # Strip S3 classes and serialize data frames by column, retaining missing entries.
 plain <- function(v) {
     if (is.list(v)) return(lapply(v, plain))
@@ -101,5 +121,6 @@ plain <- function(v) {
     if (is.atomic(v)) return(as.vector(v))
     v
 }
-write_json(plain(list(series=a, modules=modules, reference=ref, variants=variants)), commandArgs(TRUE)[1],
-           digits=NA, null="null", na="string", auto_unbox=TRUE)
+# Keep all binary64 values round-trippable for exact comparisons.
+write_json(plain(list(series=a, gas=UKgas, modules=modules, reference=ref, variants=variants)), commandArgs(TRUE)[1],
+           digits=17, null="null", na="string", auto_unbox=TRUE)

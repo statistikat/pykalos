@@ -4,6 +4,18 @@ from . import _kalos
 from ._validation import _finite_vector, _fixed_integer, _request_flag
 
 
+def seasonal_spectral_peaks(series, *, frequency=12):
+    """Test monthly or quarterly observations without further differencing.
+
+    Each dot-separated pair marks the autoregressive (a/A) and Tukey (t/T)
+    peaks at the 90%/99% levels. A dash means no peak. Return None if either
+    test is unavailable, including below 80 monthly or 45 quarterly values.
+    """
+    op = "seasonal_spectral_peaks"
+    return _kalos._seasonal_spectral_peaks(_finite_vector(series, "series", op),
+                                            _fixed_integer(frequency, "frequency", op))
+
+
 def monthly_adjusted_seasonality(series, differencing_order, mean=True):
     """Test observed, model-scale adjusted values for residual seasonality."""
     data = _finite_vector(series, "series", "monthly_adjusted_seasonality")

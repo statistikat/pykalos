@@ -65,10 +65,8 @@ class SeatsOracle(unittest.TestCase):
             inputs[row["id"]].append(row["line"])
         for row in csv_records("model-facts.csv"):
             facts[row["id"], row["key"]].append(row["value"])
-        refusals = dict(x_var0="innovation variance 0",
-                        x_kalman="KalmanSmoother", x_kalman_wn="KalmanSmoother")
         cases = csv_records("cases.csv")
-        rows = points = 0
+        rows = points = kalman_rows = kalman_points = 0
         for case in cases:
             cid = case["id"]
             with self.subTest(case=cid):
@@ -87,13 +85,15 @@ class SeatsOracle(unittest.TestCase):
                 options.update(zip(("xl", "epsphi", "rmod", "smod", "smod_pi"), map(float, knobs[:5])))
                 for name in ("phi", "theta", "bphi", "btheta"):
                     options[name] = list(map(float, fields("req " + name)))
-                if cid in refusals:
-                    with self.assertRaisesRegex(ValueError, refusals[cid]):
+                if cid == "x_var0":
+                    with self.assertRaisesRegex(ValueError, "innovation variance 0"):
                         pykalos.seats_extract_wk(**options)
                     continue
                 result = pykalos.seats_extract_wk(**options)
                 self.assertEqual([result["status"]], facts[cid, "status"])
                 self.assertEqual("diagnostics" in result, result["status"] == "ok")
+                if result["status"] == "ok":
+                    self.assertIn("seats_wk", result["diagnostics"])
                 for phase, key in (("initial", "init"), ("final", "final")):
                     expected = facts[cid, key] if result["status"] == "ok" else []
                     self.assertEqual(len(result[phase]), len(expected))
@@ -101,12 +101,21 @@ class SeatsOracle(unittest.TestCase):
                         tokens = line.split()
                         self.assertEqual((row["component"], row["information"]), tuple(tokens[:2]))
                         self.assertEqual((row["start_year"], row["start_month"]),
-                                         (int(tokens[5]), int(tokens[6])+1))
+                                         (int(tokens[5]), int(tokens[6]) * (12 // options["frequency"]) + 1))
                         self.assertEqual(len(row["values"]), int(tokens[3]))
-                        self.assertEqual(bits(row["values"]), bits(list(map(float, tokens[8:]))))
-                        rows += 1
-                        points += len(row["values"])
+                        values = list(map(float, tokens[8:]))
+                        if options["method"] == "kalman_smoother":
+                            # Same JDemetra+ bound as Kalos and rkalos for the diffuse smoother.
+                            for actual, target in zip(row["values"], values, strict=True):
+                                self.assertLess(abs(actual - target), 1e-8, (phase, tokens[:2]))
+                            kalman_rows += 1
+                            kalman_points += len(values)
+                        else:
+                            self.assertEqual(bits(row["values"]), bits(values))
+                            rows += 1
+                            points += len(values)
         self.assertEqual((len(cases), rows, points), (36, 1135, 59908))
+        self.assertEqual((kalman_rows, kalman_points), (66, 3744))
 
     def test_fitted_tramo(self):
         fitted = dict(grouped_records("bridge.txt"))
@@ -150,6 +159,18 @@ class SeatsDiagnostics(unittest.TestCase):
     def setUpClass(cls):
         _, *data = (EVIDENCE / "x13-refusal-jvm-profiles" / "air.csv").read_text().splitlines()
         cls.air = list(map(float, data))
+
+    def test_kalman_trend_uncertainty_with_backcasts(self):
+        # Backcasts supply no observations. The first trend standard error
+        # should stay at the no-backcast value for an integrated airline.
+        for backcast in (0, 12, 24, 48):
+            with self.subTest(backcast=backcast):
+                result = pykalos.seats_extract_wk(
+                    self.air, 13, d=1, bd=1, theta=[-.45], btheta=[-.35], mean_correction=True,
+                    start_year=1949, method="kalman_smoother", backcast=backcast)
+                trend, = (row for row in result["initial"]
+                          if row["component"] == "Trend" and row["information"] == "Stdev")
+                self.assertAlmostEqual(trend["values"][0], 1.8001376059895176, delta=1e-6)
 
     def test_rsa0_observed_sample_and_fitted_model(self):
         fit = pykalos.tramoseats_fit(self.air, start_year=1949)

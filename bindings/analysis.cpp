@@ -2,6 +2,8 @@
 #include <kalos/arma_optimizer.hpp>
 #include <kalos/information.hpp>
 #include <kalos/arma_information.hpp>
+#include <kalos/detail/ssq_deviances.hpp>
+#include <kalos/final_information.hpp>
 #include <kalos/prediction_arma_information.hpp>
 #include <kalos/interpolation_information.hpp>
 #include <kalos/forecast_information.hpp>
@@ -12,6 +14,7 @@
 #include <kalos/regression_likelihood.hpp>
 #include <kalos/diffuse_state_space.hpp>
 #include <kalos/prediction_moments.hpp>
+#include <kalos/transforms.hpp>
 
 namespace {
 using namespace pykalos_records;
@@ -564,6 +567,11 @@ void bind_analysis(py::module_& m) {
         .def("decode", [](const ArmaParameterMap& map, const Vector& x) { return record(map.decode(x)); })
         .def("identify", [](const ArmaParameterMap& map, const Vector& x, int frequency,
                             double rank, double near) { return record(arma_identification(map, x, frequency, rank, near)); });
+    m.def("_inverse_log", [](const Vector& points) {
+        py::gil_scoped_release release;
+        MaskedSeries series{points, std::vector<std::uint8_t>(points.size())};
+        return inverse_transform(series, Transform::logarithm).values;
+    });
     m.def("_prediction_moments", [](const Vector& locations, const std::vector<Vector>& rows, bool log) {
         DenseMatrix cov(locations.size(), locations.size());
         if (rows.size() != cov.rows()) throw py::value_error("covariance must be square and match location");
@@ -631,6 +639,29 @@ void bind_analysis(py::module_& m) {
         auto out = record(result);
         out["conditional_regression"] = record(conditional_regression_information(result));
         return out;
+    });
+    m.def("_fitted_arma_derivatives", [](const Vector& response, const std::array<Vector, 4>& coefficients,
+                                         int period, int nobs) {
+        if ((period != 4 && period != 12) || nobs <= 0 || static_cast<std::size_t>(nobs) > response.size())
+            throw py::value_error("invalid ARMA information dimensions");
+        final_information_request request;
+        request.nobs = nobs;
+        for (const auto& block : coefficients) {
+            if (block.size() > 16) throw py::value_error("invalid ARMA order");
+            request.point.insert(request.point.end(), block.begin(), block.end());
+        }
+        if (request.point.empty()) throw py::value_error("missing ARMA parameters");
+        auto& orders = request.orders;
+        orders = {static_cast<int>(coefficients[0].size()), static_cast<int>(coefficients[1].size()),
+                  static_cast<int>(coefficients[2].size()), static_cast<int>(coefficients[3].size())};
+        request.deviance = [&](const Vector& x) -> std::optional<double> {
+            const auto point = kalos::detail::pinned_deviances_evaluate(
+                response, orders.p, orders.bp, orders.q, orders.bq, period, {}, x);
+            if (!point) return std::nullopt;
+            return point->ssq_e;
+        };
+        const auto result = compute([&] { return final_information(request); });
+        return py::dict("score"_a=result.score, "covariance"_a=result.asymptotic_covariance);
     });
     m.def("_joint_regression_information", [](const py::dict& spec, const Vector& x, const py::dict& opts) {
         const Problem p(spec);

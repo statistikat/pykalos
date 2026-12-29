@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Updated the bundled Kalos core to `a003145`. Added `fitted_arma_information()`
+  and `seasonal_spectral_peaks()`, fitted ARMA data and regression covariance
+  for TRAMO and X-13. X-13 now reports `series` and `fitted` on stock estimates.
+- Added support for interior gaps in estimated models, inclusive outlier
+  detection windows in automatic X-13, and Kalman smoothing in SEATS.
+  Residuals are dated from the end of the observation window.
+- Interpolated log-scale points now use Kalos's inverse transformation.
+  X-11 missing masks contain booleans. The R comparator supports exact
+  checks using round-trip precision.
+
 - Monthly and quarterly SEATS results now include native Wiener–Kolmogorov
   diagnostics for seasonal variance, irregular variance and cross-correlation.
 - Fit capabilities now list monthly and quarterly frequencies and distinguish

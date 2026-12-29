@@ -1,5 +1,6 @@
 #include "batch.hpp"
 #include "combined_seasonality.hpp"
+#include "records.hpp"
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 #include <kalos/tramo_seats_pipeline.hpp>
@@ -98,6 +99,11 @@ py::dict calendar(const kalos::TramoFittedCalendar& fitted, py::list& variables)
                     "easter"_a=selected.easter, "coefficients"_a=coefficients);
 }
 
+template<class Fit>
+py::dict arma_information(const Fit& fit) {
+    return py::dict("score"_a=fit.arma_score, "covariance"_a=fit.arma_covariance);
+}
+
 py::dict preprocessing(const kalos::TramoFitResult& fit, bool include_calendar) {
     py::dict result("status"_a=fit.status);
     if (fit.status != "available") {
@@ -106,7 +112,8 @@ py::dict preprocessing(const kalos::TramoFitResult& fit, bool include_calendar) 
     }
     const auto& o = fit.orders;
     py::dict model("orders"_a=py::dict("p"_a=o.p, "d"_a=o.d, "q"_a=o.q, "bp"_a=o.bp, "bd"_a=o.bd, "bq"_a=o.bq),
-                   "log"_a=fit.log, "mean_correction"_a=fit.mean);
+                   "parameters"_a=fit.parameters, "log"_a=fit.log, "mean_correction"_a=fit.mean,
+                   "mean_coefficient"_a=fit.mean ? py::cast(fit.regression_coefficients.at(0)) : py::none());
     // Fit parameters are in JVM order, with regular and seasonal AR preceding MA.
     const std::pair<const char*, int> sizes[] = {{"phi", o.p}, {"bphi", o.bp}, {"theta", o.q}, {"btheta", o.bq}};
     std::size_t offset = 0;
@@ -122,20 +129,19 @@ py::dict preprocessing(const kalos::TramoFitResult& fit, bool include_calendar) 
     if (fit.mean) variables.append(py::dict("name"_a="const", "coefficient"_a=fit.regression_coefficients.at(0)));
     if (include_calendar) model["calendar"] = calendar(fit.calendar, variables);
     result["model"] = std::move(model);
-    const std::size_t outlier_offset = fit.mean + fit.calendar.coefficients.size();
-    for (std::size_t i = 0; i < fit.variables.size(); ++i) {
-        const auto& variable = fit.variables[i];
+    for (const auto& variable : fit.variables) {
         variables.append(py::dict("name"_a=variable.name, "type"_a=types[static_cast<int>(variable.type)],
-                                  "position"_a=variable.position,
-                                  "coefficient"_a=fit.regression_coefficients.at(outlier_offset + i)));
+                                  "position"_a=variable.position, "coefficient"_a=variable.coefficient));
     }
     result["variables"] = std::move(variables);
+    result["regression_covariance"] = pykalos_records::square_rows(fit.covariance.covariance, fit.covariance.n);
     result["likelihood"] = py::dict("log_likelihood"_a=fit.ls_ll, "transformation_adjustment"_a=fit.ls_tadj,
                                     "adjusted_log_likelihood"_a=fit.ls_all, "ssq"_a=fit.ls_ssq,
-                                    "effective"_a=fit.ls_eff, "estimated"_a=fit.ls_npar);
+                                    "effective"_a=fit.ls_eff, "estimated"_a=fit.ls_npar,
+                                    "arma"_a=arma_information(fit));
     const auto& b = fit.builder;
     const auto start = kalos::TimeDomain(b.domain_year, b.domain_position + 1, b.annual_frequency, b.domain_length)
-                           .at(b.domain_length - fit.ls_eff);
+                           .at(b.domain_length - static_cast<int>(fit.full_residuals.size()));
     const double ser = kalos::tramo_residual_standard_error(fit.ls_ssq, fit.ls_eff, fit.ls_npar);
     result["residuals"] = residuals(start.first, start.second, fit.full_residuals, ser, o.p + o.q + o.bp + o.bq, b.annual_frequency);
     return result;
@@ -317,11 +323,14 @@ void bind_seats(py::module_& module) {
             result["model"] = py::dict(
                 "orders"_a=py::dict("p"_a=model.phi.size(), "d"_a=model.d, "q"_a=model.theta.size(),
                                     "bp"_a=model.bphi.size(), "bd"_a=model.bd, "bq"_a=model.btheta.size()),
+                "d"_a=model.d, "bd"_a=model.bd,
                 "phi"_a=model.phi, "bphi"_a=model.bphi, "theta"_a=model.theta, "btheta"_a=model.btheta,
                 "log"_a=model.log, "mean_correction"_a=model.mean_correction,
                 "mean_coefficient"_a=fit.mean_coefficient, "innovation_variance"_a=model.innovation_variance);
+            result["regression_covariance"] = pykalos_records::square_rows({fit.mean_variance}, 1);
             result["likelihood"] = py::dict("log_likelihood"_a=fit.log_likelihood, "ssq"_a=fit.residual_ssq,
-                "effective"_a=fit.effective_observations, "estimated"_a=fit.estimated_parameters);
+                "effective"_a=fit.effective_observations, "estimated"_a=fit.estimated_parameters,
+                "arma"_a=arma_information(fit));
             return result;
         });
     }, py::arg("series"), py::arg("year"), py::arg("month"), py::arg("backcast"), py::arg("forecast"), py::arg("frequency"), py::arg("defer") = false);

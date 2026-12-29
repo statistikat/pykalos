@@ -2,6 +2,7 @@
 import argparse
 import json
 import math
+from pathlib import Path
 import sys
 
 import pykalos as p
@@ -56,7 +57,7 @@ def tolerances(path, cross_provider):
     return relative, absolute
 
 
-def evaluate(a, modules):
+def evaluate(a, modules, *, gas=None):
     results = {}
 
     def run(name, *args, **kwargs):
@@ -140,6 +141,31 @@ def evaluate(a, modules):
                                                        frequency=4, start_year=1950, start_month=2)
     for preset in ("RSA0", "RSA1", "RSA2c"):
         variants["x13_" + preset] = p.x13_estimated(q, template=preset, frequency=4, start_year=1950, start_month=2)
+    if gas is not None:
+        estimated = results["native_x13_estimated_fit"]
+        run("seasonal_spectral_peaks", estimated["residuals"]["tsres"])
+        run("fitted_arma_information", estimated)
+        quarterly = p.x13_estimated(gas, template="RSA0", frequency=4, start_year=1960, start_month=1)
+        variants["peaks_quarterly"] = p.seasonal_spectral_peaks(quarterly["residuals"]["tsres"], frequency=4)
+        variants["arma_tramo"] = p.fitted_arma_information(results["native_tramo_preprocess"])
+        variants["arma_seats"] = p.fitted_arma_information(results["native_tramoseats_fit"])
+        variants["arma_automatic"] = p.fitted_arma_information(results["native_x13_fit_automatic"])
+        variants["arma_tr0"] = p.fitted_arma_information(variants["seats_RSA0"])
+        variants["arma_quarterly"] = p.fitted_arma_information(variants["x13_RSA0"])
+        variants["seats_kalman"] = p.seats_extract_wk(a, 2, method="kalman_smoother", **airline)
+        gaps = a.copy()
+        for i in (12, 15, 18, 19, 29):
+            gaps[i] = math.nan
+        variants["gaps_stock"] = p.x13_estimated(gaps, template="RSA0", **date)
+        variants["gaps_auto"] = p.native_x13_fit_automatic(gaps, **modules,
+            first_year=1949, start_period=1, frequency=12, forecast=4)
+        variants["seats_gaps"] = p.tramoseats_fit(gaps, template="RSA0", forecast=4, **date)
+        variants["gaps_tramo"] = p.native_tramo_preprocess(gaps, "TR1", **date)
+        spike = a.copy()
+        spike[80] += 300
+        span = dict(modules, outliers=dict(modules["outliers"], used=True, types=["AO"], span=(10, 80)))
+        variants["limited_span"] = p.native_x13_fit_automatic(spike, **span,
+            first_year=1949, start_period=1, frequency=12, forecast=4)
     return results, variants
 
 
@@ -253,24 +279,28 @@ def pick(data, path):
     return data
 
 
-def check(a, b, path, *, cross_provider=False):
+def check(a, b, path, *, cross_provider=False, exact=False):
     if isinstance(b, dict) and "values" in b and "missing" in b and not isinstance(a, dict):
         b = masked(b)
     if isinstance(a, dict):
         if not isinstance(b, dict) or not a.keys() <= b.keys() or any(b[k] != [] for k in b.keys() - a.keys()):
             raise ValueError(f"{path} fields differ: {a.keys()} vs {list(b) if isinstance(b, dict) else type(b)}")
-        return sum(check(a[k], b[k], f"{path}.{k}", cross_provider=cross_provider) for k in a)
+        return sum(check(a[k], b[k], f"{path}.{k}", cross_provider=cross_provider, exact=exact) for k in a)
     if isinstance(b, (tuple, list)) and not isinstance(a, list):
         # jsonlite unboxes scalar R vectors, including length-one matrix rows.
         a = [a]
     if isinstance(a, list):
         if not isinstance(b, (list, tuple)) or len(a) != len(b):
             raise ValueError(f"{path} expected length {len(a)}, got {len(b) if hasattr(b, '__len__') else b}")
-        return sum(check(x, y, f"{path}[{i}]", cross_provider=cross_provider)
+        return sum(check(x, y, f"{path}[{i}]", cross_provider=cross_provider, exact=exact)
                    for i, (x, y) in enumerate(zip(a, b)))
     if a in (None, "NA", "NaN"):
         equal = b is None or isinstance(b, float) and math.isnan(b)
-    elif isinstance(a, (int, float)) and isinstance(b, float):
+    elif exact and (isinstance(a, bool) or isinstance(b, bool)):
+        equal = a is b
+    elif exact and a == b == 0:
+        equal = math.copysign(1, a) == math.copysign(1, b)
+    elif not exact and isinstance(a, (int, float)) and isinstance(b, float):
         relative, absolute = tolerances(path, cross_provider)
         equal = math.isclose(a, b, rel_tol=relative, abs_tol=absolute)
     else:
@@ -288,25 +318,78 @@ def seats_fields(reference, archived):
     return ""
 
 
+def paired_fields(reference, archived):
+    fields = FIELDS.copy()
+    if archived:
+        if ("seasonal_spectral_peaks" in reference or "fitted_arma_information" in reference or
+                any("arma" in value.get("likelihood", {}) for value in reference.values() if isinstance(value, dict))):
+            raise ValueError("Archived mode is only for references predating fitted ARMA information")
+        return fields
+    fields.update(seasonal_spectral_peaks=".", fitted_arma_information=".")
+    fields["interpolation_information"] += " points_original"
+    for route in ("native_tramo_preprocess", "native_tramoseats_fit"):
+        fields[route] += " regression_covariance model.parameters model.mean_coefficient template"
+    for route in ("native_x13_estimated_fit", "native_x13_fit_automatic"):
+        fields[route] += " regression_covariance likelihood series fitted"
+    return fields
+
+
+def verify_core_sources(r_lock, py_lock, r_revision, py_revision):
+    """Allow different pins only when both locks identify the same engine."""
+    def files(lock, revision, directory):
+        if lock["commit"] != revision or lock["generated_files"] != ["include/kalos/revision.hpp"]:
+            raise ValueError(f"{directory} lock does not match the installed core")
+        snapshot, = [s for s in lock["snapshots"] if s["directory"] == directory]
+        result = snapshot["files"].copy()
+        del result["include/kalos/revision.hpp"]
+        return result
+
+    r_files = files(r_lock, r_revision, "src/kalos")
+    py_files = files(py_lock, py_revision, "vendor/kalos")
+    # The Python snapshot also ships the upstream project licenses.
+    for license_name in ("LICENSE", "LICENSE.md"):
+        if license_name not in r_files:
+            py_files.pop(license_name, None)
+    if (not r_files or r_files != py_files or
+            any(r_lock[k] != py_lock[k] for k in ("repository", "version", "source_manifest_sha256"))):
+        raise ValueError("The Kalos core sources differ between the two locks")
+    return len(r_files)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reference")
     parser.add_argument("--legacy-seats", action="store_true",
                         help="Replay archived R exports predating the SEATS WK diagnostics")
+    parser.add_argument("--legacy-arma", action="store_true",
+                        help="Replay paired builds predating fitted ARMA inference and spectral peaks")
+    parser.add_argument("--exact", action="store_true", help="Require numerical equality without tolerances")
+    parser.add_argument("--r-core-lock", type=Path,
+                        help="Verify equivalent source hashes for different pins using rkalos/core.lock.json")
     args = parser.parse_args()
     with open(args.reference) as f:
-        data = json.load(f)
+        # jsonlite can spell a negative floating-point zero as the integer -0.
+        data = json.load(f, parse_int=lambda x: -0.0 if x == "-0" else int(x))
     r = data["reference"]
-    py, variants = evaluate(data["series"], data["modules"])
-    if set(r) != set(py) or set(r) != set(FIELDS):
+    manifest = paired_fields(r, args.legacy_arma)
+    py, variants = evaluate(data["series"], data["modules"], gas=None if args.legacy_arma else data["gas"])
+    if set(r) != set(py) or set(r) != set(manifest):
         raise ValueError("The R exports, Python calls and comparison manifest must agree")
+    if args.r_core_lock:
+        r_pin, py_pin = r["core_version"]["commit"], py["core_version"]["commit"]
+        python_lock = Path(__file__).resolve().parents[2] / "core.lock.json"
+        count = verify_core_sources(json.loads(args.r_core_lock.read_text()), json.loads(python_lock.read_text()),
+                                    r_pin, py_pin)
+        print(f"Verified {count} Kalos source files for R {r_pin} and Python {py_pin}")
+        if r_pin != py_pin:
+            manifest["core_version"] = "version blas_integer_bits"
     cross_provider = cross_provider_comparison(r["core_version"], py["core_version"])
     failures = []
     extra = {
         "pseudo_level": FIELDS["native_x13_fit"],
         "forecasts_delta": FIELDS["arma_forecasts"] + " conditional_covariance",
-        "interpolation_delta": FIELDS["interpolation_information"] + " conditional_covariance",
-        "automatic_td": FIELDS["native_x13_fit_automatic"],
+        "interpolation_delta": manifest["interpolation_information"] + " conditional_covariance",
+        "automatic_td": manifest["native_x13_fit_automatic"],
         "no_gaps": "status original covariance",
         "no_forecasts": "status covariance",
         "legacy": "legacy.sum_squares legacy.scaled_residuals legacy.unit_residuals=legacy.residuals",
@@ -316,15 +399,27 @@ def main():
         "henderson": FIELDS["x11_filter"], "seasonal_endpoint": FIELDS["x11_filter"],
         "trend_relative": FIELDS["x11_trend_select"],
     }
+    if not args.legacy_arma:
+        for case in ("peaks_quarterly", "arma_tramo", "arma_seats", "arma_automatic", "arma_tr0", "arma_quarterly"):
+            extra[case] = "."
+        extra["gaps_stock"] = manifest["native_x13_estimated_fit"]
+        extra["gaps_auto"] = extra["limited_span"] = manifest["native_x13_fit_automatic"]
+        extra["gaps_tramo"] = manifest["native_tramo_preprocess"].replace(" model.calendar=@calendar", "")
     for name in variants:
         if name.startswith("x13_"):
-            extra[name] = FIELDS["native_x13_estimated_fit"]
-        if name.startswith("seats_"):
+            extra[name] = manifest["native_x13_estimated_fit"]
+        if name == "seats_kalman":
+            extra[name] = manifest["seats_extract_wk"]
+        elif name.startswith("seats_"):
             extra[name] = "initial=@initial final=@final merged=@merged finalSA finalTrend finalIrregular finalSeasonal series_forecast_stdev residuals.tsres residuals.lb.value"
-    assert data["variants"].keys() == variants.keys() == extra.keys()
+            if not args.legacy_arma:
+                extra[name] += " likelihood regression_covariance model.mean_coefficient series"
+                extra[name] += " model.d model.bd" if name in ("seats_RSA0", "seats_gaps") else " model.parameters"
+    if not data["variants"].keys() == variants.keys() == extra.keys():
+        raise ValueError("The R and Python variants and comparison manifest must agree")
     r.update(data["variants"])
     py.update(variants)
-    for op, fields in (FIELDS | extra).items():
+    for op, fields in (manifest | extra).items():
         if op.startswith("seats_") or op == "native_tramoseats_fit":
             fields += seats_fields(r[op], args.legacy_seats)
         n = 0
@@ -332,7 +427,7 @@ def main():
             left, _, right = field.partition("=")
             try:
                 n += check(pick(r[op], left), pick(py[op], right or left), f"{op}.{left}",
-                           cross_provider=cross_provider)
+                           cross_provider=cross_provider, exact=args.exact)
             except (ValueError, KeyError, TypeError) as exc:
                 failures.append(f"{op}.{field}: {exc}")
         print(f"{op}: {n} matched values")

@@ -1,8 +1,9 @@
 """SARIMA likelihood, inference and prediction on dated, owned observations."""
 import math
+from collections.abc import Mapping
 from . import _kalos
 from ._preparation import prepare_series, prepare_regression, _ordered
-from ._validation import _finite_number
+from ._validation import _finite_number, _finite_vector, _fixed_integer
 
 _BLOCKS = ("ar", "ma", "seasonal_ar", "seasonal_ma")
 
@@ -129,6 +130,39 @@ def arma_information(objective, coordinates=None, *, control=None, method="profi
                                     method, covariance, legacy_state)
 
 
+def fitted_arma_information(fit):
+    """Return a fitted X-13 or TRAMO score and covariance matrix as rows.
+
+    Parameter order is regular AR, seasonal AR, regular MA, seasonal MA.
+    X-13 evaluates derivatives on the saved regression-adjusted response.
+    TRAMO retains the last estimation's derivatives. Return None if inference
+    is unavailable, including for fixed models and older saved fits.
+    """
+    op = "fitted_arma_information"
+    if not isinstance(fit, Mapping):
+        raise TypeError(f"{op}: fit must be a mapping")
+    likelihood = fit.get("likelihood")
+    if not likelihood or not likelihood.get("arma"):
+        return None
+    info = likelihood["arma"]
+    if info.get("response"):
+        # X-13 stores regular terms together, while the derivative stencil
+        # groups both AR blocks before both MA blocks.
+        ar, ma, sar, sma = fit["coefficients"]
+        blocks = [_finite_vector(block, "ARMA parameters", op) for block in (ar, sar, ma, sma)]
+        nobs = (_fixed_integer(likelihood["effective"], "effective", op)
+                - _fixed_integer(likelihood["estimated"], "estimated", op) + 1)
+        info = _kalos._fitted_arma_derivatives(_finite_vector(info["response"], "ARMA response", op),
+                                               blocks, _fixed_integer(fit["frequency"], "frequency", op), nobs)
+    score = info.get("score", ())
+    covariance = info.get("covariance", ())
+    n = len(score)
+    if (not n or len(covariance) != n * n
+            or not all(map(math.isfinite, score)) or not all(map(math.isfinite, covariance))):
+        return None
+    return dict(score=list(score), covariance=[list(covariance[i:i + n]) for i in range(0, n * n, n)])
+
+
 def regression_information(objective, coordinates=None, *, control=None, method="conditional_residual_df",
                            arma_method="profile_ml", covariance="accurate", legacy_state=None):
     if method == "conditional_residual_df":
@@ -197,11 +231,15 @@ def interpolation_information(objective, coordinates=None, *, scale="ml", method
     covariance = out["covariance"]
     if points and covariance is not None:
         out["original_moments"] = prediction_moments(points, covariance, objective["transformation"])
-    for row, point in zip(rows, points):
+    out["points_original"] = list(points)
+    if points and objective["transformation"] == "log":
+        # Use the same inverse as rkalos. The system exp can round differently.
         try:
-            out["original"][row] = math.exp(point) if objective["transformation"] == "log" else point
+            out["points_original"] = _kalos._inverse_log(points)
         except OverflowError:
-            out["original"][row] = math.nan
+            out["points_original"] = [math.nan] * len(points)
+    for row, point in zip(rows, out["points_original"]):
+        out["original"][row] = point
     return out
 
 

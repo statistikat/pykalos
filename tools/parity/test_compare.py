@@ -1,9 +1,51 @@
 import unittest
 
-from compare import check, cross_provider_comparison, pick, seats_fields
+from compare import check, cross_provider_comparison, paired_fields, pick, seats_fields, verify_core_sources
 
 
 class ProviderComparisons(unittest.TestCase):
+    def test_different_pins_require_matching_engine_and_installed_revisions(self):
+        def lock(directory, revision, **extra):
+            header = "include/kalos/revision.hpp"
+            files = {header: revision, "src/engine.cpp": "same", **extra}
+            return dict(commit=revision, generated_files=[header], repository="kalos",
+                        source_manifest_sha256="manifest", version="1",
+                        snapshots=[dict(directory=directory, files=files)])
+
+        r = lock("src/kalos", "first")
+        py = lock("vendor/kalos", "second", LICENSE="license")
+        self.assertEqual(verify_core_sources(r, py, "first", "second"), 1)
+        with self.assertRaisesRegex(ValueError, "installed core"):
+            verify_core_sources(r, py, "other", "second")
+        for change in ({"src/engine.cpp": "changed"}, {"src/extra.cpp": "new"}):
+            changed = lock("vendor/kalos", "second", **change)
+            with self.assertRaisesRegex(ValueError, "sources differ"):
+                verify_core_sources(r, changed, "first", "second")
+
+    def test_exact_mode_rejects_one_ulp_and_wrong_mask_types(self):
+        a = {"score": [1.0], "covariance": [[0.5]]}
+        b = {"score": [1.0000000000000002], "covariance": [[0.5]]}
+        self.assertEqual(check(a, b, "arma"), 2)
+        with self.assertRaisesRegex(ValueError, "arma.score"):
+            check(a, b, "arma", exact=True, cross_provider=True)
+        with self.assertRaisesRegex(ValueError, "missing"):
+            check([False], [0], "missing", exact=True)
+        with self.assertRaisesRegex(ValueError, "initial_coordinates"):
+            check([-0.0], [0.0], "initial_coordinates", exact=True)
+
+    def test_legacy_arma_requires_an_old_reference(self):
+        old = {"native_tramo_preprocess": {"likelihood": {"ssq": 2}}}
+        for current in ({"seasonal_spectral_peaks": None}, {"fitted_arma_information": {}},
+                        {"native_tramo_preprocess": {"likelihood": {"arma": {}}}}):
+            with self.assertRaisesRegex(ValueError, "predating fitted"):
+                paired_fields(current, archived=True)
+        self.assertNotIn("fitted_arma_information", paired_fields(old, archived=True))
+        manifest = paired_fields(old, archived=False)
+        self.assertIn("fitted_arma_information", manifest)
+        self.assertIn("seasonal_spectral_peaks", manifest)
+        self.assertIn("regression_covariance", manifest["native_tramoseats_fit"])
+        self.assertIn("likelihood", manifest["native_x13_fit_automatic"])
+
     def test_seats_diagnostics_are_required_except_for_archives(self):
         old = {"diagnostics": {"combined_seasonality": {}}}
         current = {"diagnostics": {"seats_wk": {"cross_correlation": {"p_value": 0.1}}}}

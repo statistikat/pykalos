@@ -208,43 +208,21 @@ class BoundarySurfaceTest(unittest.TestCase):
              "unsupported:x13 automatic fit defers calendar/easter/TD/user detection (21-I)"),
             ({"use_calendar_detection": True},
              "unsupported:x13 automatic fit defers calendar/easter/TD/user detection (21-I)"),
-            ({"outliers": True, "outlier_span": (10, 80)},
-             "unsupported:x13 automatic fit spans the full series only"),
         ]
         for kw, want in cases:
             with self.subTest(**kw):
                 result = run(**kw)
                 self.assertEqual(result["status"], want)
                 self.assertFalse(result["available"])
-        # 21-I stages 1-2 (cores ec3f3a6 and f038e0e) narrowed the refusal
-        # gate upstream: the calendar and user-variable flags still refuse
-        # verbatim (string unchanged); automatic_trading_days runs the core's
-        # pinned ATD machine at its default clustering and estimation
-        # tolerance and use_easter_detection runs the core's pinned
-        # EasterDetectionModule battery (mirrors the core's t01_status_matrix
-        # update and the rkalos 7371ec9 adoption): the full-span TD and easter
-        # requests pass the gate and answer 'available', and the partial-span
-        # requests answer through the span gate, not the deferred gate.
-        with self.subTest(automatic_trading_days=True):
-            result = run(automatic_trading_days=True)
-            self.assertEqual(result["status"], "available")
-            self.assertTrue(result["available"])
-        with self.subTest(automatic_trading_days=True, outlier_span=(10, 80)):
-            result = run(automatic_trading_days=True, outliers=True,
-                         outlier_span=(10, 80))
-            self.assertEqual(result["status"],
-                             "unsupported:x13 automatic fit spans the full series only")
-            self.assertFalse(result["available"])
-        with self.subTest(use_easter_detection=True):
-            result = run(use_easter_detection=True)
-            self.assertEqual(result["status"], "available")
-            self.assertTrue(result["available"])
-        with self.subTest(use_easter_detection=True, outlier_span=(10, 80)):
-            result = run(use_easter_detection=True, outliers=True,
-                         outlier_span=(10, 80))
-            self.assertEqual(result["status"],
-                             "unsupported:x13 automatic fit spans the full series only")
-            self.assertFalse(result["available"])
+        # Restricting detection leaves the estimation and output spans intact.
+        for flags in ({}, {"automatic_trading_days": True}, {"use_easter_detection": True}):
+            for span in (None, (10, 80)):
+                with self.subTest(**flags, outlier_span=span):
+                    result = run(**flags, outliers=True, outlier_span=span)
+                    self.assertEqual(result["status"], "available")
+                    self.assertTrue(result["available"])
+                    self.assertEqual(len(result["finalSA"]), len(values))
+                    self.assertAlmostEqual(result["finalSA"][0], 49.81297225443341, places=6)
         # 21-I stage 3 slice 2 (option C, maintainer ruling 2026-11-28): the
         # td_clustering ordinal is promoted to request data. A full-span request
         # with automatic_trading_days=True runs the ATD machine at the selected
@@ -284,9 +262,9 @@ class BoundarySurfaceTest(unittest.TestCase):
         broken[5] = float("nan")
         result = pykalos.x13_automatic(broken, start_year=c["first_year"],
                                        start_period=c["first_period"])
-        self.assertEqual(result["status"],
-                         "unsupported:x13 automatic fit requires a complete finite series")
-        self.assertFalse(result["available"])
+        self.assertEqual(result["status"], "available")
+        self.assertTrue(result["available"])
+        self.assertAlmostEqual(result["finalSA"][5], 50.17577375696342, places=6)
 
     def test_raw_entry_keeps_the_sigma_policy_explicit(self):
         c = self._quick_case()
