@@ -11,6 +11,13 @@ The R script records the public operations in the shared manifest and checks the
 
 ## Exact checks
 
+The [Linux smoke workflow](../../.github/workflows/smoke.yml) installs the
+pinned rkalos checkout against the same OpenBLAS build as the Python wheel.
+It regenerates the R export and checks the full comparison with `--exact`
+and `--r-core-lock`. Update the rkalos checkout when the shared engine or
+the public comparison fields change. Python 3.10 and 3.12 also run the
+comparator unit tests.
+
 Use the same BLAS and LAPACK provider in both builds for a zero-tolerance comparison. Regenerate the R export with the current script. It writes 17 significant digits so that binary64 values survive the JSON round trip. Exact mode also distinguishes signed zeros and checks that logical masks are booleans.
 
 ```sh
@@ -27,7 +34,9 @@ This verifies both installed commits against their locks, then compares the repo
 
 ## Coverage
 
-The 84 cases use AirPassengers, copies with missing observations or an outlier at the end of a detection window, quarterly totals starting in the second quarter, and UKgas. Comparisons include component series, B/C/D tables, forecasts, fitted ARMA scores and covariance, regression covariance, residuals, spectral peaks and SEATS Kalman smoothing. The adapters account for calendar masks, R's one-based indices, and differences in the bindings' table layouts.
+The 87 cases use AirPassengers, copies with missing observations or an outlier at the end of a detection window, quarterly totals starting in the second quarter, and UKgas. Comparisons include component series, B/C/D tables, forecasts, fitted ARMA scores and covariance, regression covariance, residuals, spectral peaks and SEATS Kalman smoothing. The adapters account for calendar masks, R's one-based indices, and differences in the bindings' table layouts.
+
+The comparator requires both `td.ftest.sa` and `td.ftest.i` with their statistics and p-values on all 22 fit cases. The quarterly cases include all seven TRAMO/SEATS templates, all three estimated X-13 templates, a fixed X-13 fit and an automatic fit with three backcasts and two forecasts. Direct tests also compare the full and last spans at both frequencies. Regenerate earlier 84-case exports to include the new cases.
 
 The comparator checks all three Wiener–Kolmogorov tests in both low-level SEATS calls, the monthly RSA5 fit and all seven quarterly templates. To replay a historical pair of builds from before fitted ARMA information and spectral peaks, pass `--legacy-arma`. For older pairs also missing the WK tests, add `--legacy-seats`. Each option rejects references that already contain the corresponding outputs.
 

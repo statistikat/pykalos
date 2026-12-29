@@ -160,6 +160,72 @@ class PublicWorkflows(unittest.TestCase):
                              days.get(template, ("working_days",)) + ("leap_year", "easter"))
             self.assertEqual(specs[template].get("automatic_identification", False), template != "RSA2")
 
+    def test_quarterly_trading_days_calendar(self):
+        test = kalos.native_residual_trading_days_tests
+        capabilities = kalos.capabilities()["td_tests"]
+        self.assertEqual(capabilities["frequency"], 12)
+        self.assertEqual(capabilities["frequencies"], (4, 12))
+        # JDemetra+ 3.9.0 TradingDaysTest.maTest, as in the rkalos quarterly test.
+        # Reconstruct each quarter's Monday minus Sunday contrast from dates.
+        from datetime import date, timedelta
+        starts = [date(2004 + i // 4, 1 + 3 * (i % 4), 1) for i in range(1, 66)]
+        sa, irregular = [], []
+        for i, (start, end) in enumerate(zip(starts, starts[1:])):
+            weekdays = [(start + timedelta(days=j)).weekday() for j in range((end - start).days)]
+            sa.append(200 + i / 4 + (17 * i + 3) % 31 + (i * i + 13) % 19
+                      + 9 * (weekdays.count(0) - weekdays.count(6)))
+            irregular.append(100 + (7 * i + 9) % 23 - (i * i + 1) % 17)
+        quarterly = test(sa, irregular, 2004, 4, frequency=4)
+        for component, f, p in (("td-sa", 3.080483134836078, 0.011207847573105546),
+                                ("td-i", 0.8744879379500204, 0.519534798661001)):
+            self.assertEqual(quarterly[component + "-all"], quarterly[component + "-last"])
+            self.assertAlmostEqual(quarterly[component + "-all"]["value"], f, delta=2e-8 * (1 + f))
+            self.assertAlmostEqual(quarterly[component + "-all"]["pvalue"], p, delta=2e-8)
+        self.assertEqual(test(sa, irregular, 2004, 4), test(sa, irregular, 2004, 4, frequency=12))
+        for month, frequency in ((2, 4), (13, 4), (4, 6)):
+            with self.subTest(month=month, frequency=frequency), self.assertRaises(ValueError):
+                test(sa, irregular, 2004, month, frequency=frequency)
+        with self.assertRaises(TypeError):
+            test(sa, irregular, 2004, 4, frequency=4.0)
+        with self.assertRaises(ValueError):
+            test(sa[:8], irregular, 2004, 4, frequency=4)
+
+    def test_unavailable_quarterly_tests_leave_other_diagnostics_intact(self):
+        fit = kalos.x13_fit([0] * 64, frequency=4, start_year=1950, start_period=2,
+                            seasonal=["s3x3"] * 4, trend_length=5)
+        self.assertTrue(fit["available"])
+        self.assertIn("combined_seasonality", fit["diagnostics"])
+        self.assertNotIn("td.ftest.sa", fit["diagnostics"])
+        self.assertNotIn("td.ftest.i", fit["diagnostics"])
+
+    def test_quarterly_trading_days_on_observed_components(self):
+        _, *data = (EVIDENCE / "x13-refusal-jvm-profiles" / "air.csv").read_text().splitlines()
+        months = list(map(float, data))
+        q = [sum(months[i:i+3]) for i in range(15, len(months), 3)]
+
+        def verify(fit, sa, irregular):
+            expected = kalos.native_residual_trading_days_tests(sa, irregular, 1950, 4, frequency=4)
+            self.assertEqual(fit["diagnostics"]["td.ftest.sa"], expected["td-sa-all"])
+            self.assertEqual(fit["diagnostics"]["td.ftest.i"], expected["td-i-all"])
+
+        # A Q2 start is period 2 on X-13 input and calendar month 4 in SEATS rows.
+        date = dict(frequency=4, start_year=1950, start_period=2)
+        fixed = kalos.x13_fit(q, seasonal=["s3x3"] * 4, trend_length=5, **date)
+        verify(fixed, fixed["results"]["d11"], fixed["results"]["d13"])
+        automatic = kalos.x13_automatic(q, backcast=3, forecast=2, **date)
+        self.assertEqual(automatic["effective_backcast"], 3)
+        stock = kalos.x13_estimated(q, frequency=4, start_year=1950, start_month=2, template="RSA1")
+        for fit, key, start, log in ((automatic, "results", 3, automatic["fit"]["log"]),
+                                     (stock, "tables", 0, stock["log"])):
+            def observed(table):
+                values = fit[key][table][start:start+len(q)]
+                return list(map(math.log, values)) if log else values
+            verify(fit, observed("d11"), observed("d13"))
+        seats = kalos.tramoseats_fit(q, frequency=4, start_year=1950, start_month=2, backcast=3, forecast=2)
+        rows = {r["component"]: r for r in seats["initial"] if r["information"] == "Value"}
+        self.assertEqual(rows["SeasonallyAdjusted"]["start_month"], 4)
+        verify(seats, rows["SeasonallyAdjusted"]["values"], rows["Irregular"]["values"])
+
     def test_quarterly_fixed_fit(self):
         data = [20 + (i % 7) * (i % 5) + i / 4 for i in range(1, 145)]
         fit = kalos.x13_fit(data, frequency=4, start_period=2, seasonal=["s3x9"] * 4, trend_length=5)
@@ -184,6 +250,8 @@ class PublicWorkflows(unittest.TestCase):
                 with self.subTest(method=solver.__name__, template=preset):
                     options = {"forecast": 4} if solver is kalos.tramoseats_fit else {}
                     fit = solver(series, template=preset, start_year=1949, start_month=1, frequency=4, **options)
+                    for field in ("td.ftest.sa", "td.ftest.i"):
+                        self.assertEqual(set(fit["diagnostics"][field]), {"value", "pvalue"})
                     self.assertEqual(len(fit["finalSA"]), len(series))
                     self.assertEqual(len(fit["series_forecast_stdev"]), 4)
                     self.assertEqual(fit["residuals"]["lb"]["lags"], 16)

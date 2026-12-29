@@ -21,6 +21,13 @@ The fit descriptors in `pykalos.capabilities()` list supported periods per
 year in `qualified_frequencies`. Where present, the legacy `frequency` field
 retains the monthly value of 12. Use `frequency=4` for quarterly fits.
 
+Monthly and quarterly X-13 and TRAMO/SEATS fits report residual trading-day
+F-tests in `fit["diagnostics"]["td.ftest.sa"]` and `fit["diagnostics"]["td.ftest.i"]`
+when both components support the test. Each record contains `value` and
+`pvalue`. For a fit starting in Q2, pass period 2 to the fit. When testing
+model-scale components directly, use the quarter's first calendar month,
+for example `native_residual_trading_days_tests(sa, irregular, 1950, 4, frequency=4)`.
+
 Pass ordinary Python sequences. Supply the calendar explicitly with one-based months
 or quarters. Row positions in the returned dictionaries are zero-based. A filtered
 series can carry separate `values` and `missing` arrays. For example, to estimate

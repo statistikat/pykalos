@@ -107,6 +107,10 @@ span$outliers$used <- TRUE
 variants$limited_span <- do.call(native_x13_fit_automatic,
     c(list(series=replace(a,81,a[81]+300),forecast=4L), span))
 q <- window(aggregate(a,nfrequency=4),start=c(1950,2))
+variants$td_quarterly <- native_residual_trading_days_tests(q, q/10, 1950, 4, frequency=4)
+variants$fixed_quarterly <- native_x13_fit(q, seasonal=rep("s3x3",4), trend_length=5)
+variants$automatic_quarterly <- do.call(native_x13_fit_automatic,
+    c(list(series=q,backcast=3L,forecast=2L), modules))
 for (preset in c("RSA0","RSA1","RSA2","RSA3","RSA4","RSA5","RSAfull"))
     variants[[paste0("seats_",preset)]] <- native_tramoseats_fit(q,preset,forecast=4)
 for (preset in c("RSA0","RSA1","RSA2c"))
