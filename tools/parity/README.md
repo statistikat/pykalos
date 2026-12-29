@@ -9,8 +9,30 @@ python3 tools/parity/compare.py /tmp/rkalos-reference.json
 
 The R script records the public operations in the shared manifest and checks the installed namespace for unaccounted exports. It allows `fit_batch`, `native_x13_refresh`, and `native_x13_structure`, which have separate validation. The Python script calls the corresponding operations, verifies the core commit, and checks the output fields listed in its comparison manifest. It reports mismatches with their field and array index and exits unsuccessfully on a difference.
 
-The cases use AirPassengers, a copy with two missing observations, and quarterly totals starting in the second quarter. Comparisons include full component series, B/C/D tables, forecasts, covariance matrices, residuals, and diagnostic statistics. Floating-point comparisons use relative and absolute tolerances of 1e-10 by default. The adapters account for calendar masks, R's one-based indices, and differences in the bindings' table layouts.
+## Exact checks
 
-The comparator checks all three Wiener–Kolmogorov tests in both low-level SEATS calls, the monthly RSA5 fit and all seven quarterly templates. For archived R exports predating these tests, pass `--legacy-seats` to `compare.py`. This option omits only the missing WK fields and rejects references that already contain them.
+Use the same BLAS and LAPACK provider in both builds for a zero-tolerance comparison. Regenerate the R export with the current script. It writes 17 significant digits so that binary64 values survive the JSON round trip. Exact mode also distinguishes signed zeros and checks that logical masks are booleans.
+
+```sh
+python3 tools/parity/compare.py --exact /tmp/rkalos-reference.json
+```
+
+By default the installed Kalos commits must match. When only tests or tools changed upstream, use the following command with the checkout that supplied the R package.
+
+```sh
+python3 tools/parity/compare.py --r-core-lock ../rkalos/core.lock.json /tmp/rkalos-reference.json
+```
+
+This verifies both installed commits against their locks, then compares the repository, version, source manifest and every engine file hash. Only the generated revision header and the two extra Python license files are excluded. Different commits are printed separately and excluded from the count of equal values. This option also works with `--exact`.
+
+## Coverage
+
+The 84 cases use AirPassengers, copies with missing observations or an outlier at the end of a detection window, quarterly totals starting in the second quarter, and UKgas. Comparisons include component series, B/C/D tables, forecasts, fitted ARMA scores and covariance, regression covariance, residuals, spectral peaks and SEATS Kalman smoothing. The adapters account for calendar masks, R's one-based indices, and differences in the bindings' table layouts.
+
+The comparator checks all three Wiener–Kolmogorov tests in both low-level SEATS calls, the monthly RSA5 fit and all seven quarterly templates. To replay a historical pair of builds from before fitted ARMA information and spectral peaks, pass `--legacy-arma`. For older pairs also missing the WK tests, add `--legacy-seats`. Each option rejects references that already contain the corresponding outputs.
+
+## Cross-provider checks
+
+Without `--exact`, floating-point comparisons use relative and absolute tolerances of 1e-10 by default.
 
 When Python uses OpenBLAS and R reports using its configured interface with R's packaged LAPACK, R's packaged BLAS, or Accelerate, central differences can amplify provider rounding. The fixture showed differences up to 3.04e-9 in optimizer gradient diagnostics, 3.42e-10 in information gradients, and 3.34e-8 relative in affected Hessian and covariance entries. The comparator allows 5e-9 absolute for the optimizer gradient diagnostics, 5e-10 absolute for the information gradients, and 5e-8 relative for the affected Hessian and covariance fields. Point estimates, other numerical fields, and discrete fields use the default checks. Matching or unrecognized provider metadata uses the default checks for every field.

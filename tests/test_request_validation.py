@@ -13,12 +13,8 @@ Pins the two P1 sections of adaption_in_the_implemetation_needed.md
   key (use_calender_detection) must raise naming it, and the two outlier
   budgets must be sign-checked before the size_t conversion.
 
-It ALSO pins the other half of the doctrine: valid-but-unsupported
-requests (unsupported frequency, NaN series, deferred flags, narrow outlier
-spans) keep the core's verbatim status responses — the boundary only
-refuses malformed input — and valid monthly/quarterly rows and the
-accepted numpy interop set (integer scalars, bool_ flags on the product
-entry) are unchanged.
+Valid monthly and quarterly data include interior gaps and restricted
+outlier detection spans. Unsupported requests retain the core status.
 """
 import importlib.util
 import unittest
@@ -36,7 +32,6 @@ QUICK = CORPUS["quick"]
 UNSUPPORTED_FREQUENCY = "unsupported:x13 automatic fit monthly or quarterly series only"
 DEFERRED = ("unsupported:x13 automatic fit defers calendar/easter/TD/"
             "user detection (21-I)")
-SPAN_ONLY = "unsupported:x13 automatic fit spans the full series only"
 FINITE = "unsupported:x13 automatic fit requires a complete finite series"
 
 
@@ -197,17 +192,25 @@ class OutlierSpanTest(unittest.TestCase):
             quick_request(outliers=True, outlier_span="12")
         self.assertIn("outlier_span", str(ctx.exception))
 
-    def test_valid_narrow_span_still_gets_core_status(self):
-        # Well-formed: the boundary must NOT pre-empt the core's verbatim
-        # full-span-only refusal.
-        result = quick_request(outliers=True, outlier_span=(10, 80))
-        self.assertEqual(result["status"], SPAN_ONLY)
+    def test_span_includes_both_endpoints_and_rejects_invalid_bounds(self):
+        self.assertFalse(pykalos.capabilities()["automatic"]["full_span_outliers_only"])
+        values = list(QUICK["values"])
+        values[80] += 50
+        for span, positions in (((10, 80), [80]), ((80, 90), [80]), ((10, 79), [])):
+            with self.subTest(span=span):
+                fit = pykalos.x13_automatic(values, start_year=QUICK["first_year"],
+                    start_period=QUICK["first_period"], outliers=True, outlier_types=["AO"], outlier_span=span)
+                self.assertEqual(fit["status"], "available")
+                self.assertEqual([v["position"] for v in fit["variables"]], positions)
+        for span in ((-1, 80), (20, 19), (10, len(values))):
+            with self.subTest(span=span), self.assertRaisesRegex(ValueError, "span"):
+                quick_request(outliers=True, outlier_span=span)
 
     @unittest.skipUnless(HAS_NUMPY, "numpy not installed")
     def test_numpy_integer_span_accepted(self):
         result = quick_request(outliers=True,
                                outlier_span=(np.int64(10), np.int64(80)))
-        self.assertEqual(result["status"], SPAN_ONLY)
+        self.assertEqual(result["status"], "available")
 
 
 class SeriesTest(unittest.TestCase):
@@ -251,13 +254,24 @@ class SeriesTest(unittest.TestCase):
         self.assertEqual(pykalos.x13_automatic(iter(values), **kw)["status"],
                          UNSUPPORTED_FREQUENCY)
 
-    def test_nan_element_keeps_core_finite_status(self):
-        broken = list(QUICK["values"])
-        broken[5] = float("nan")
-        result = pykalos.x13_automatic(broken, start_year=QUICK["first_year"],
-                                       start_period=QUICK["first_period"])
-        self.assertEqual(result["status"], FINITE)
-        self.assertFalse(result["available"])
+    def test_interior_gap_and_invalid_nonfinite_values(self):
+        def replace(i, value):
+            data = list(QUICK["values"])
+            data[i] = value
+            return pykalos.x13_automatic(data, start_year=QUICK["first_year"],
+                                         start_period=QUICK["first_period"])
+
+        fit = replace(5, float("nan"))
+        self.assertTrue(fit["fitted"])
+        self.assertEqual(fit["series"], fit["preadjustment"]["a1"])
+        self.assertAlmostEqual(fit["series"][5], 53.370509823125005, places=7)
+        self.assertEqual(fit["likelihood"]["effective"], 82)
+        self.assertEqual((fit["residuals"]["start_year"], fit["residuals"]["start_period"]), (1991, 3))
+        for i, value in ((0, float("nan")), (-1, float("nan")), (5, float("inf"))):
+            with self.subTest(i=i, value=value):
+                result = replace(i, value)
+                self.assertEqual(result["status"], FINITE)
+                self.assertFalse(result["available"])
 
     @unittest.skipUnless(HAS_NUMPY, "numpy not installed")
     def test_multivariate_ndarray_refused(self):
@@ -476,28 +490,24 @@ class CoreStatusPinnedTest(unittest.TestCase):
                 self.assertEqual(result["status"], DEFERRED)
 
     def test_trading_days_flag_runs_the_atd_machine(self):
-        # 21-I stage 1 (core ec3f3a6): the full-span TD request passes the
-        # narrowed gate and answers 'available'; the partial-span TD request
-        # answers through the span gate, not the deferred gate.
         result = quick_request(automatic_trading_days=True)
         self.assertEqual(result["status"], "available")
         self.assertTrue(result["available"])
         result = quick_request(automatic_trading_days=True, outliers=True,
                                outlier_span=(10, 80))
-        self.assertEqual(result["status"], SPAN_ONLY)
-        self.assertFalse(result["available"])
+        self.assertEqual(result["status"], "available")
+        self.assertTrue(result["available"])
+        self.assertIn("atd0", [record["stage"] for record in result["chain"]])
 
     def test_easter_flag_runs_the_battery(self):
-        # 21-I stage 2 (core f038e0e): the full-span easter request passes the
-        # narrowed gate and answers 'available'; the partial-span easter
-        # request answers through the span gate, not the deferred gate.
         result = quick_request(use_easter_detection=True)
         self.assertEqual(result["status"], "available")
         self.assertTrue(result["available"])
         result = quick_request(use_easter_detection=True, outliers=True,
                                outlier_span=(10, 80))
-        self.assertEqual(result["status"], SPAN_ONLY)
-        self.assertFalse(result["available"])
+        self.assertEqual(result["status"], "available")
+        self.assertTrue(result["available"])
+        self.assertIn("eas0", [record["stage"] for record in result["chain"]])
 
     def test_td_clustering_passes_through_to_the_atd_machine(self):
         # 21-I stage 3 slice 2 (option C, maintainer ruling 2026-11-28): the

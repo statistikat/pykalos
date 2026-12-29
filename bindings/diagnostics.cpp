@@ -1,6 +1,7 @@
 #include "records.hpp"
 #include <kalos/combined_seasonality.hpp>
 #include <kalos/residual_trading_days_tests.hpp>
+#include <kalos/tramo_differencing_battery.hpp>
 #include <kalos/tramo_differencing_decision.hpp>
 #include <kalos/tramo_model_builder.hpp>
 
@@ -8,6 +9,24 @@ namespace py = pybind11;
 using namespace pybind11::literals;
 
 void bind_diagnostics(py::module_& m) {
+    m.def("_seasonal_spectral_peaks", [](const std::vector<double>& series, int period) -> std::optional<std::string> {
+        if (period != 4 && period != 12) throw py::value_error("frequency must be 4 or 12");
+        if (series.size() < (period == 4 ? 45u : 80u)) return std::nullopt;
+        // The input is already on the diagnostic scale, so do not difference it.
+        const auto tests = kalos::tramo_monthly_seasonal_tests(
+            series, kalos::TramoSeasonalTestInput::residuals, period);
+        if (tests.peaks.empty()) return std::nullopt;
+        std::string result;
+        for (const auto& peak : tests.peaks) {
+            using kalos::PeakAr;
+            using kalos::PeakTukey;
+            if (peak.ar == PeakAr::undef || peak.tukey == PeakTukey::undef) return std::nullopt;
+            if (!result.empty()) result += '.';
+            result += peak.ar == PeakAr::A ? 'A' : peak.ar == PeakAr::a ? 'a' : '-';
+            result += peak.tukey == PeakTukey::T ? 'T' : peak.tukey == PeakTukey::t ? 't' : '-';
+        }
+        return result;
+    }, py::call_guard<py::gil_scoped_release>());
     m.def("_adjusted_seasonality", [](const std::vector<double>& series, int order, bool mean) {
         const auto tests = kalos::monthly_adjusted_seasonality(series, order, mean);
         auto test = [](const auto& item) { return py::dict("value"_a=item.value, "p_value"_a=item.p_value); };

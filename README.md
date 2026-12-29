@@ -15,7 +15,7 @@ regenerate R reference values.
 | TRAMO/SEATS adjustment | `tramoseats_fit` supports monthly and quarterly RSA0 through RSA5 and RSAfull. Use `native_tramo_preprocess` for monthly TR1, TR3 and TRfull preprocessing. |
 | SARIMA inference | `prepare_inputs`, fixed and regression likelihoods, ARMA parameter mapping, optimization, identification, information matrices, residuals, interpolation, forecasts and original-scale prediction moments. |
 | X-11 stages | Filter weights and endpoints, seasonal processing, Henderson trend selection, moving seasonality ratio (MSR) selection and resolution, normalization and initial additive B tables. |
-| Diagnostics | `monthly_adjusted_seasonality` and `native_residual_trading_days_tests`. Successful estimated X-13 fits also return the M-statistics and irregular forecast. |
+| Diagnostics | `fitted_arma_information`, `seasonal_spectral_peaks`, `monthly_adjusted_seasonality` and `native_residual_trading_days_tests`. Successful estimated X-13 fits also return the M-statistics and irregular forecast. |
 
 The fit descriptors in `pykalos.capabilities()` list supported periods per
 year in `qualified_frequencies`. Where present, the legacy `frequency` field
@@ -37,6 +37,35 @@ fit = pykalos.arma_optimize(objective)
 prediction = pykalos.arma_forecasts(objective, fit["coordinates"])
 original_means = prediction["original_moments"]["means"]
 ```
+
+For a fitted model, use the saved likelihood to obtain the ARMA score and
+covariance. Pass the fitted residuals to test for seasonal spectral peaks.
+
+```python
+fit = pykalos.x13_estimated(series, template="RSA0", start_year=2000, start_month=1)
+if fit["fitted"]:
+    info = pykalos.fitted_arma_information(fit)
+    peaks = pykalos.seasonal_spectral_peaks(fit["residuals"]["tsres"], frequency=12)
+```
+
+`info` contains a score vector and covariance matrix in regular AR, seasonal
+AR, regular MA, seasonal MA order. It is `None` if inference is unavailable,
+including for older saved fits. TRAMO stores the score and flat row-major
+covariance in `fit["likelihood"]["arma"]`. X-13 stores the adjusted response
+and level data and computes the derivatives on request. The separate
+`fit["regression_covariance"]` matrix covers the regression coefficients.
+
+Each pair in `peaks` describes one seasonal harmonic. The first character
+reports the autoregressive test and the second the Tukey test. Lowercase
+letters indicate 90% significance, uppercase 99%, and a dash indicates no
+peak. The result is `None` when either test is unavailable, including for
+fewer than 80 monthly or 45 quarterly observations.
+
+Stock X-13, automatic X-13, TRAMO preprocessing and TRAMO/SEATS accept
+interior gaps marked with `float("nan")`. Keep both endpoints finite.
+For X-13, `fit["series"]` contains the interpolated observations. TRAMO/SEATS
+preserves the original gaps in `fit["series"]`. Automatic X-13 accepts an
+`outlier_span=(first, last)` with inclusive, zero-based indices.
 
 For a panel, set `KALOS_NUM_THREADS` to the desired worker count and
 `OPENBLAS_NUM_THREADS=1` before starting Python. OpenMP-enabled builds run
@@ -75,11 +104,11 @@ start year, start month, length and significance. It returns the late controller
 F statistic, upper-tail probability and decision to refit.
 
 Call `estimate_tramo_tr1(series, start_year=1990, start_month=1)` for stock
-TR1 preprocessing of a complete monthly series. Its result gives the fitted
+TR1 preprocessing of a monthly series. Its result gives the fitted
 model, regression variables in model order with zero-based outlier positions,
 likelihood statistics and dated residuals.
 
-For complete monthly or quarterly observations, `tramoseats_fit(series, start_year=1990,
+For monthly or quarterly observations, `tramoseats_fit(series, start_year=1990,
 start_month=1)` estimates the RSA0 template from the original series. It
 returns the fitted airline MA coefficients, mean, likelihood and dated WK
 and merged components. Use `fit["finalSA"]`, `fit["finalTrend"]`,
@@ -143,7 +172,8 @@ Both report the selected trading-day, leap-year and Easter terms in
 
 For a fixed monthly SEATS model, `seats_extract_wk(series, innovation_variance, ...)`
 takes the fitted SARIMA coefficients and returns ordered `initial` and `final`
-component rows. Each row includes a component, information type, start year,
+component rows. Use `method="kalman_smoother"` for Kalman smoothing or
+keep the default `method="burman"`. Each row includes a component, information type, start year,
 one-based start month and values. `seats_from_tramo(series, ssq, effective,
 estimated, ...)` also restores fitted deterministic effects into `merged`
 rows. Supply AO, LS and TC effects as mappings with `type`, zero-based
@@ -207,8 +237,9 @@ python tools/sync-core.py --verify
 python -m unittest discover -s tests
 ```
 
-Do not edit `vendor/kalos`; refresh the pinned snapshot. See
-[implementation status](IMPLEMENTATION_STATUS.md) for this repository's scope.
+Refresh the pinned snapshot with the sync tool. See
+[implementation status](IMPLEMENTATION_STATUS.md) for this repository's scope
+and [R comparisons](tools/parity/README.md) for exact numerical checks.
 
 `prepare_regression(length, start=(year, period), frequency=..., ...)` aligns
 named, dated columns to a selected estimation window and its optional backcast

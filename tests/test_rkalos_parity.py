@@ -7,6 +7,10 @@ from test_seats import EVIDENCE
 
 
 class PublicWorkflows(unittest.TestCase):
+    def test_inverse_log_uses_the_same_rounding_as_rkalos(self):
+        # The second AirPassengers gap is one ULP off with the system exp.
+        self.assertEqual(kalos._kalos._inverse_log([5.256736969668069]), [191.8544419496963])
+
     def test_missing_data_likelihood_optimization_and_prediction(self):
         values = [20 + (i % 7) * (i % 5) + i / 4 for i in range(1, 73)]
         values[10] = None
@@ -51,6 +55,64 @@ class PublicWorkflows(unittest.TestCase):
                 conditional = operation(obj, z)
                 self.assertEqual(delta["conditional_covariance"], conditional["covariance"])
                 self.assertGreater(delta["arma_increment"][0][0], 0)
+                if operation is kalos.interpolation_information:
+                    self.assertEqual(delta["points_original"], [delta["original"][i] for i in (10, 59)])
+                    self.assertEqual(delta["points_original"], kalos._kalos._inverse_log(delta["points"]))
+
+    def test_regression_and_arma_covariances(self):
+        _, *values = (EVIDENCE / "x13-refusal-jvm-profiles" / "air.csv").read_text().splitlines()
+        air = list(map(float, values))
+        pre = kalos.native_tramo_preprocess(air, "TRfull", start_year=1949, start_month=1)
+        self.assertIsNone(pre["model"]["mean_coefficient"])
+        self.assertEqual(pre["model"]["parameters"], pre["model"]["btheta"])
+        self.assertEqual([len(row) for row in pre["regression_covariance"]], [5] * 5)
+        self.assertAlmostEqual(pre["regression_covariance"][0][1], -2.976761954722237e-7, delta=1e-14)
+        self.assertAlmostEqual(pre["likelihood"]["arma"]["score"][0], 0.021783221089730475, delta=1e-6)
+        self.assertAlmostEqual(pre["likelihood"]["arma"]["covariance"][0], 0.005087363812754827, delta=1e-8)
+        fit = kalos.tramoseats_fit(air, template="RSA5", start_year=1949)
+        self.assertEqual(fit["regression_covariance"], [])
+        self.assertEqual(len(fit["likelihood"]["arma"]["covariance"]), 4)
+        quarterly = [sum(air[i:i + 3]) for i in range(15, len(air), 3)]
+        tr0 = kalos.tramoseats_fit(quarterly, frequency=4, start_year=1950, start_month=2)
+        self.assertAlmostEqual(tr0["regression_covariance"][0][0], 49.853116764353025, delta=1e-6)
+        arma = kalos.fitted_arma_information(tr0)
+        self.assertAlmostEqual(arma["score"][1], 0.018012403592510332, delta=1e-6)
+        self.assertAlmostEqual(arma["covariance"][0][1], 0.007837563231056187, delta=1e-8)
+
+    def test_x11_filter_exposes_logical_mask(self):
+        result = kalos.x11_filter(list(range(48)), "trend")
+        self.assertIs(result["missing"][0], True)
+        self.assertIs(result["missing"][12], False)
+
+    def test_internal_gaps_and_residual_dates(self):
+        # JDemetra+ 3.9 airline case from the rkalos missing-data suite.
+        _, *values = (EVIDENCE / "x13-refusal-jvm-profiles" / "air.csv").read_text().splitlines()
+        air = list(map(float, values))
+        for i in (12, 15, 18, 19, 29):
+            air[i] = math.nan
+        date = dict(start_year=1949, start_month=1)
+        stock = kalos.x13_estimated(air, **date)
+        self.assertTrue(stock["fitted"])
+        self.assertEqual(stock["series"], stock["preadjustment"]["a1"])
+        self.assertTrue(all(map(math.isfinite, stock["series"])))
+        self.assertAlmostEqual(stock["finalSA"][12], 134.13234747304, places=6)
+        self.assertIsNone(kalos.fitted_arma_information(stock))
+        tr0 = kalos.tramoseats_fit(air, **date)
+        self.assertTrue(math.isnan(tr0["series"][12]))
+        self.assertAlmostEqual(tr0["finalSA"][12], 131.05522059977, places=6)
+        for fit, count, month in ((stock, 126, 7), (tr0, 131, 2)):
+            self.assertEqual(fit["likelihood"]["effective"], 126)
+            residuals = fit["residuals"]
+            self.assertEqual(len(residuals["tsres"]), count)
+            self.assertEqual((residuals["start_year"], residuals["start_month"]), (1950, month))
+        pre = kalos.native_tramo_preprocess(air, "TR1", **date)
+        self.assertEqual(pre["residuals"], kalos.tramoseats_fit(air, template="RSA1", **date)["residuals"])
+        for route in (kalos.x13_estimated, kalos.tramoseats_fit, kalos.native_tramo_preprocess):
+            for idx, value in ((0, math.nan), (-1, math.nan), (24, math.inf)):
+                broken = air.copy()
+                broken[idx] = value
+                with self.subTest(route=route.__name__, idx=idx), self.assertRaisesRegex(ValueError, "finite"):
+                    route(broken, **date)
 
     def test_calendar_templates(self):
         first, *data = (EVIDENCE / "x13-refusal-jvm-profiles" / "air.csv").read_text().splitlines()

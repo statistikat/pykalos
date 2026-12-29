@@ -1,4 +1,6 @@
 """Python bindings for Kalos seasonal adjustment, SARIMA inference and X-11 filters."""
+from math import isnan as _isnan
+
 from . import _kalos
 from ._batch import fit_batch, staged_fit as _staged_fit
 from ._estimation import estimate_sarima_fixed
@@ -37,6 +39,7 @@ from ._analysis import (
     arma_objective,
     arma_optimize,
     arma_information,
+    fitted_arma_information,
     regression_information,
     arma_residuals,
     interpolation_information,
@@ -45,6 +48,7 @@ from ._analysis import (
 )
 from ._diagnostics import (
     monthly_adjusted_seasonality,
+    seasonal_spectral_peaks,
     native_residual_trading_days_tests,
     tramo_prepare_model,
     tramo_differencing_decision,
@@ -208,10 +212,11 @@ def tramo_calendar_f_test(series, *, start_year, start_month, mean, significance
         _finite_number(precision, "precision", operation))
 
 
-def _calendar_domain(series, start_year, start_month, frequency, operation):
+def _calendar_domain(series, start_year, start_month, frequency, operation, *, allow_gaps=False):
     if _fixed_integer(frequency, "frequency", operation) != 12:
         raise ValueError(f"{operation} requires monthly data (frequency 12)")
-    return (_finite_vector(series, "series", operation), _fixed_integer(start_year, "start_year", operation),
+    return (_finite_vector(series, "series", operation, allow_gaps=allow_gaps),
+            _fixed_integer(start_year, "start_year", operation),
             _fixed_integer(start_month, "start_month", operation))
 
 
@@ -257,7 +262,7 @@ def x13_estimated(series, *, template="RSA0", start_year, start_month, frequency
     if not isinstance(template, str) or template.upper() not in presets:
         raise ValueError("x13_estimated supports the RSA0, RSA1 and RSA2c templates")
     preset = presets[template.upper()]
-    data = _finite_vector(series, "series", "x13_estimated")
+    data = _finite_vector(series, "series", "x13_estimated", allow_gaps=True)
     year = _fixed_integer(start_year, "start_year", "x13_estimated")
     month = _fixed_integer(start_month, "start_month", "x13_estimated")
     frequency = _fixed_integer(frequency, "frequency", "x13_estimated")
@@ -270,11 +275,13 @@ def x13_estimated(series, *, template="RSA0", start_year, start_month, frequency
         raise ValueError("x13_estimated forecast_error_months must be nonnegative")
     result = yield _kalos._x13_estimated, (data, year, month, preset, error_months, frequency)
     result["template"] = preset
-    if result["status"] == "available":
+    result["fitted"] = result["status"] == "available"
+    if result["fitted"]:
+        result["series"] = result["preadjustment"]["a1"].copy() if any(map(_isnan, data)) else data
         attach_x13_td(result, result["tables"], year, month, frequency, result.get("log", False))
         forecast_year, forecast_position = divmod(frequency * year + month - 1 + len(data), frequency)
         result["domain"] = dict(start_year=year, start_month=month, length=len(data))
-        first_residual = frequency * year + month - 1 + result["d"] + frequency * result["bd"]
+        first_residual = frequency * year + month - 1 + len(data) - len(result["residuals"]["tsres"])
         residual_year, residual_position = divmod(first_residual, frequency)
         result["residuals"].update(start_year=residual_year, start_month=residual_position + 1)
         result["series_forecast_stdev_domain"] = dict(start_year=forecast_year, start_month=forecast_position + 1,
@@ -285,26 +292,26 @@ def x13_estimated(series, *, template="RSA0", start_year, start_month, frequency
 
 
 def estimate_tramo_tr1(series, *, start_year, start_month, frequency=12):
-    """Fit public TR1 preprocessing to dated, complete monthly observations.
+    """Fit public TR1 preprocessing to dated monthly observations.
 
     Returns the chosen transformation, fitted SARIMA model in JVM coefficient
     convention, registered outliers with zero-based observation positions,
     likelihood statistics and dated full residuals.
     """
     operation = "estimate_tramo_tr1"
-    return _kalos._estimate_tramo_tr1(*_calendar_domain(series, start_year, start_month, frequency, operation))
+    return _kalos._estimate_tramo_tr1(*_calendar_domain(series, start_year, start_month, frequency, operation, allow_gaps=True))
 
 
 def estimate_tramo_tr3(series, *, start_year, start_month, frequency=12):
     """Fit the monthly TR3 automatic SARIMA model and return its dated full residuals."""
     operation = "estimate_tramo_tr3"
-    return _kalos._estimate_tramo_tr3(*_calendar_domain(series, start_year, start_month, frequency, operation))
+    return _kalos._estimate_tramo_tr3(*_calendar_domain(series, start_year, start_month, frequency, operation, allow_gaps=True))
 
 
 def estimate_tramo_trfull(series, *, start_year, start_month, frequency=12):
     """Fit monthly TRfull with automatic SARIMA, outlier and calendar selection."""
     operation = "estimate_tramo_trfull"
-    return _kalos._estimate_tramo_trfull(*_calendar_domain(series, start_year, start_month, frequency, operation))
+    return _kalos._estimate_tramo_trfull(*_calendar_domain(series, start_year, start_month, frequency, operation, allow_gaps=True))
 
 
 def tramo_transform_decision(series, log_preference, precision, *, frequency=12, mean=True,
@@ -368,9 +375,10 @@ def x13_automatic(series, *, frequency=12, start_year=1970, start_period=1,
     out-of-envelope *request* answers the contract's verbatim core status in
     ``result["status"]`` ("unsupported:<...>" / "failed:<stage>") with
     ``result["available"] = False`` and the provenance echo intact
-    (unsupported frequency, non-finite input, missing policy on the
-    raw entry, deferred calendar/user detection, outlier spans
-    narrower than the series, selection-pass refusals). Automatic
+    (unsupported frequency, infinite input, missing endpoints, missing
+    policy on the raw entry, deferred calendar/user detection, selection-pass
+    refusals). Interior NaNs are interpolated. The outlier detection span
+    uses zero-based inclusive endpoints. Automatic
     trading-days detection (``automatic_trading_days=True``) runs the
     core's pinned ATD machine and easter detection
     (``use_easter_detection=True``) runs the core's pinned
@@ -528,22 +536,23 @@ def x13_automatic(series, *, frequency=12, start_year=1970, start_period=1,
     attach_x13_td(result, result.get("results"), start_year, start_period, frequency, result["fit"]["log"])
     if result["status"] == "available":
         first = frequency * start_year + start_period - 1
-        result["series"] = values
+        result["series"] = result["preadjustment"]["a1"].copy() if any(map(_isnan, values)) else values
         result["domain"] = dict(start_year=start_year, start_period=start_period, frequency=frequency, length=len(values))
         year, period = divmod(first + len(values), frequency)
         result["forecast_domain"] = dict(start_year=year, start_period=period+1, length=result["effective_forecast"])
         if "residuals" in result:
-            year, period = divmod(first + result["d"] + frequency * result["bd"], frequency)
+            year, period = divmod(first + len(values) - len(result["residuals"]["tsres"]), frequency)
             result["residuals"].update(start_year=year, start_period=period+1)
     result["sigma_policy"] = policy
     result["sigma_policy_provenance"] = (
         "legacy (default)" if sigma is None else f"{policy} (explicit)")
     result["available"] = result["status"] == "available"
+    result["fitted"] = result["available"]
     return result
 
 
-def _seats_domain(series, spec, operation):
-    data = _finite_vector(series, "series", operation)
+def _seats_domain(series, spec, operation, *, allow_gaps=False):
+    data = _finite_vector(series, "series", operation, allow_gaps=allow_gaps)
     for key in ("frequency", "start_year", "start_month", "forecast", "backcast"):
         spec[key] = _fixed_integer(spec[key], key, operation)
     frequency = spec["frequency"]
@@ -655,7 +664,7 @@ def tramoseats_fit(series, *, template="RSA0", frequency=12, start_year=1990, st
     preset = presets[template.upper()]
     spec = dict(frequency=frequency, start_year=start_year, start_month=start_month,
                 forecast=forecast, backcast=backcast)
-    data = _seats_domain(series, spec, "tramoseats_fit")
+    data = _seats_domain(series, spec, "tramoseats_fit", allow_gaps=True)
     frequency = spec["frequency"]
     months = [count if count >= 0 else -frequency * count for count in (spec["backcast"], spec["forecast"])]
     args = (data, spec["start_year"], spec["start_month"], *months)
@@ -681,11 +690,14 @@ def tramoseats_fit(series, *, template="RSA0", frequency=12, start_year=1990, st
 
 def native_tramo_preprocess(series, template="TR1", **options):
     """Fit TR1, TR3 or TRfull preprocessing on dated monthly observations."""
-    solvers = {"1": estimate_tramo_tr1, "3": estimate_tramo_tr3, "FULL": estimate_tramo_trfull}
-    name = template.upper()
-    if not name.startswith(("RSA", "TR")) or name.removeprefix("RSA").removeprefix("TR") not in solvers:
+    solvers = {"TR1": estimate_tramo_tr1, "TR3": estimate_tramo_tr3, "TRfull": estimate_tramo_trfull}
+    aliases = {prefix + name[2:].upper(): name for name in solvers for prefix in ("TR", "RSA")}
+    if not isinstance(template, str) or template.upper() not in aliases:
         raise ValueError("expected TR1, TR3 or TRfull")
-    return solvers[name.removeprefix("RSA").removeprefix("TR")](series, **options)
+    name = aliases[template.upper()]
+    result = solvers[name](series, **options)
+    result["template"] = name
+    return result
 
 
 native_x13_fit = x13_fit
@@ -746,12 +758,14 @@ __all__ += [
     "arma_objective",
     "arma_optimize",
     "arma_information",
+    "fitted_arma_information",
     "regression_information",
     "arma_residuals",
     "interpolation_information",
     "prediction_moments",
     "arma_forecasts",
     "monthly_adjusted_seasonality",
+    "seasonal_spectral_peaks",
     "native_residual_trading_days_tests",
     "tramo_prepare_model",
     "tramo_differencing_decision",

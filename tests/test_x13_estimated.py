@@ -55,8 +55,15 @@ class StockX13(unittest.TestCase):
                 self.assertEqual({key: fit["selection"][key] for key in expected_selection}, expected_selection)
                 self.assertEqual(fit["effective_observations"], int(records["likelihood"][0]))
                 effective, estimated, ll, ssq = records["likelihood"]
-                self.assertEqual(fit["likelihood"], dict(effective=int(effective), estimated=int(estimated),
-                                                         log_likelihood=from_hex(ll), ssq=from_hex(ssq)))
+                likelihood = fit["likelihood"].copy()
+                arma = likelihood.pop("arma")
+                self.assertEqual(likelihood, dict(effective=int(effective), estimated=int(estimated),
+                                                  log_likelihood=from_hex(ll), ssq=from_hex(ssq)))
+                self.assertEqual(set(arma), {"response", "level"})
+                self.assertEqual(len(arma["response"]), int(effective))
+                self.assertEqual(len(arma["level"]), len(values) if reference_coefs else 0)
+                self.assertEqual([len(row) for row in fit["regression_covariance"]],
+                                 [len(reference_coefs)] * len(reference_coefs))
                 self.assertEqual(fit["log_likelihood"], from_hex(ll))
                 ry, rm, rn, *residuals = records["residuals"]
                 fitted = fit["residuals"]

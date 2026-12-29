@@ -1,5 +1,5 @@
 """Shared scalar and series validation at the Python boundary."""
-from math import isfinite as _isfinite
+from math import isfinite as _isfinite, isinf as _isinf
 from operator import index as _index
 
 
@@ -196,10 +196,13 @@ def _finite_number(value, field, operation):
     return value
 
 
-def _finite_vector(values, field, operation):
+def _finite_vector(values, field, operation, *, allow_gaps=False):
     if hasattr(values, "__len__") and len(values) >= 2**31:
         raise ValueError(f"{operation}: {field} exceeds the native index range")
     result = _request_series(values, field, operation, allow_boolean=False)
-    if not all(_isfinite(value) for value in result):
+    if allow_gaps and result:
+        if not (_isfinite(result[0]) and _isfinite(result[-1])) or any(map(_isinf, result)):
+            raise ValueError(f"{operation}: {field} requires finite endpoints and no infinities")
+    elif not all(_isfinite(value) for value in result):
         raise ValueError(f"{operation}: {field} must contain only finite values")
     return result

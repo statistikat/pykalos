@@ -1,5 +1,6 @@
 #include "batch.hpp"
 #include "combined_seasonality.hpp"
+#include "records.hpp"
 #include <kalos/x11_mstats.hpp>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
@@ -618,6 +619,7 @@ py::dict chain_entry_dict(const kalos::AutoDecisionRecord& e) {
 
 py::dict estimated_model_dict(const kalos::X13AutomaticFitResult& res) {
     using namespace kalos;
+    using namespace pybind11::literals;
     py::dict o;
     o["status"] = res.status;
     o["log"] = res.log; o["mean"] = res.mean;
@@ -640,6 +642,17 @@ py::dict estimated_model_dict(const kalos::X13AutomaticFitResult& res) {
     o["log_likelihood"] = res.log_likelihood;
     o["aicc"] = res.aicc;
     o["effective_observations"] = res.effective_observations;
+    if (res.status == "available" && res.stock_likelihood) {
+        const auto& fit = *res.stock_likelihood;
+        o["frequency"] = res.fit.frequency;
+        o["regression_covariance"] = pykalos_records::square_rows(fit.regression_covariance, fit.coefficients.size());
+        if (res.mean) o["mean_coefficient"] = fit.coefficients.at(0);
+        py::dict likelihood("log_likelihood"_a=res.log_likelihood, "ssq"_a=fit.residual_ssq,
+                            "effective"_a=res.effective_observations, "estimated"_a=fit.estimated_parameters);
+        if (!fit.arma_response.empty())
+            likelihood["arma"] = py::dict("response"_a=fit.arma_response, "level"_a=fit.arma_level);
+        o["likelihood"] = std::move(likelihood);
+    }
     return o;
 }
 
@@ -729,8 +742,6 @@ py::dict estimated_stock_dict(const kalos::X13AutomaticFitResult& result, int er
             "easter_duration"_a=calendar.selection.easter_duration, "coefficients"_a=coefficients);
     }
     const auto& likelihood = result.stock_likelihood.value();
-    out["likelihood"] = py::dict("log_likelihood"_a=result.log_likelihood, "ssq"_a=likelihood.residual_ssq,
-        "effective"_a=result.effective_observations, "estimated"_a=likelihood.estimated_parameters);
     kalos::X13StockResidualDiagnostics diagnostics;
     kalos::X13StockForecastErrors errors;
     {
@@ -848,7 +859,7 @@ PYBIND11_MODULE(_kalos, m) {
         const auto templates = py::make_tuple("RSA0", "RSA1", "RSA2", "RSA3", "RSA4", "RSA5", "RSAfull");
         result["tramo_seats_fit"] = py::dict(
             "entry_point"_a="pykalos.tramoseats_fit", "templates"_a=templates, "quarterly_templates"_a=templates,
-            "qualified_frequencies"_a=fit_frequencies, "frequency"_a=12, "complete_series_only"_a=true, "mode"_a="template_dependent",
+            "qualified_frequencies"_a=fit_frequencies, "frequency"_a=12, "complete_series_only"_a=false, "mode"_a="template_dependent",
             "by_template"_a=py::dict("RSA0"_a=rsa0, "RSA1"_a=rsa1, "RSA2"_a=with_calendar(rsa1, working),
                 "RSA3"_a=rsa3, "RSA4"_a=with_calendar(rsa3, working), "RSA5"_a=with_calendar(rsa3, trading),
                 "RSAfull"_a=with_calendar(rsa3, full)),
@@ -867,7 +878,7 @@ PYBIND11_MODULE(_kalos, m) {
         automatic["quarterly_templates"] = py::make_tuple("RSA3", "RSA4", "RSA5c");
         automatic["frequency"] = 12;
         automatic["horizon_envelope"] = "nonnegative period counts or negative annual counts (one year per unit); combined extended length must fit the core index range (21-H.4)";
-        automatic["full_span_outliers_only"] = true;
+        automatic["full_span_outliers_only"] = false;
         automatic["transform_function"] = "auto";
         automatic["modes"] = py::make_tuple("additive", "multiplicative", "log_additive", "pseudo_additive");
         automatic["estimation_solver"] = "pinned_levenberg_marquardt";  // landing and final estimates
@@ -955,7 +966,7 @@ PYBIND11_MODULE(_kalos, m) {
         "size_t conversion; input is refused as text, binary or\n"
         "multivariate. Scope envelope: quarterly or monthly frequency, horizons\n"
         "in periods, or negative counts in years (item 21-H.4),\n"
-        "the four decomposition modes, full-span outlier detection, transform\n"
+        "the four decomposition modes, inclusive outlier detection spans, transform\n"
         "function Auto, calendar/user detection deferred (explicit\n"
         "unsupported status); automatic trading-days detection runs the\n"
         "core's pinned ATD machine and easter detection runs the core's pinned\n"
