@@ -77,7 +77,7 @@ jobs:
           KALOS_NUM_THREADS: '2'
           MAKEFLAGS: -j2
         run: |
-          Rscript --vanilla -e 'install.packages(c("Rcpp", "jsonlite"))'
+          Rscript -e 'install.packages(c("Rcpp", "jsonlite"))'
           R CMD INSTALL ../rkalos
           Rscript --vanilla tools/parity/reference.R "$RUNNER_TEMP/rkalos.json"
           "$RUNNER_TEMP/test-env/bin/python" tools/parity/compare.py --exact \
