@@ -142,6 +142,12 @@ def evaluate(a, modules, *, gas=None):
     for preset in ("RSA0", "RSA1", "RSA2c"):
         variants["x13_" + preset] = p.x13_estimated(q, template=preset, frequency=4, start_year=1950, start_month=2)
     if gas is not None:
+        quarterly_gaps = q.copy()
+        quarterly_gaps[0] = quarterly_gaps[-1] = None
+        quarterly_gaps[6] = math.nan
+        variants["prepare_quarterly"] = p.tramo_prepare_model(
+            quarterly_gaps, "TR1", frequency=4, start_year=1950, start_month=2)
+        variants["filter_quarterly"] = p.x11_filter(quarterly_gaps, "trend", frequency=4)
         variants["td_quarterly"] = p.native_residual_trading_days_tests(
             q, [v / 10 for v in q], 1950, 4, frequency=4)
         variants["fixed_quarterly"] = p.native_x13_fit(
@@ -401,6 +407,8 @@ def variant_fields(manifest, variants, archived):
         "trend_relative": FIELDS["x11_trend_select"],
     }
     if not archived:
+        extra["prepare_quarterly"] = manifest["tramo_prepare_model"]
+        extra["filter_quarterly"] = manifest["x11_filter"]
         extra["td_quarterly"] = manifest["native_residual_trading_days_tests"]
         extra["fixed_quarterly"] = manifest["native_x13_fit"]
         extra["automatic_quarterly"] = manifest["native_x13_fit_automatic"]

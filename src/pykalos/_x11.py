@@ -1,11 +1,16 @@
 """Individual X-11 filters and selection steps for monthly and quarterly observations."""
 from . import _kalos
+from ._validation import _request_series
 
 _FILTERS = {"stable": 0, "s3x1": 1, "s3x3": 3, "s3x5": 5, "s3x9": 9, "s3x15": 15}
 _STAGES = ("b_initial", "b_final", "c_initial", "c_final", "d_initial", "d_final")
 
 
 _FILTER_NAMES = {code: name for name, code in _FILTERS.items()}
+
+
+def _series(values, operation, field="series"):
+    return _request_series(values, field, operation, allow_boolean=False, allow_missing=True)
 
 
 def _requests(filters, frequency):
@@ -72,6 +77,7 @@ def x11_seasonal_spec(type, frequency, available, side="right"):
 def x11_filter(series, type, length=None, *, frequency=12, endpoints="none", ic_ratio=None):
     kind, size = _filter(type, length)
     result = _kalos._filter_spec(kind, frequency, size)
+    series = _series(series, "x11_filter")
     if endpoints != "musgrave" and ic_ratio is not None:
         raise ValueError("ic_ratio applies only to Musgrave endpoints")
     if endpoints == "none":
@@ -92,7 +98,8 @@ def x11_filter(series, type, length=None, *, frequency=12, endpoints="none", ic_
 def x11_seasonal_process(series, filters, *, frequency=12, start_period=1, short_series="x11"):
     if short_series not in ("x11", "reject"):
         raise ValueError("short_series must be x11 or reject")
-    return _kalos._seasonal_process(series, frequency, start_period, _fixed_filters(filters, frequency), short_series == "reject")
+    return _kalos._seasonal_process(_series(series, "x11_seasonal_process"), frequency, start_period,
+                                    _fixed_filters(filters, frequency), short_series == "reject")
 
 
 def x11_trend_policy(frequency, ic_ratio=None, length=None):
@@ -106,7 +113,7 @@ def x11_trend_policy(frequency, ic_ratio=None, length=None):
 
 
 def x11_trend_select(series, *, frequency=12, mode="additive", backcasts=0, forecasts=0):
-    return _kalos._trend_select(series, frequency, _relative(mode), backcasts, forecasts)
+    return _kalos._trend_select(_series(series, "x11_trend_select"), frequency, _relative(mode), backcasts, forecasts)
 
 
 def x11_seasonal_plan(frequency, filters, stage):
@@ -125,7 +132,9 @@ def _msr_relative(mode):
 
 
 def x11_msr_table(seasonal, irregular, *, frequency=12, start_period=1, mode="additive"):
-    return _kalos._msr_table(seasonal, irregular, frequency, start_period, _msr_relative(mode))
+    return _kalos._msr_table(_series(seasonal, "x11_msr_table", "seasonal"),
+                             _series(irregular, "x11_msr_table", "irregular"),
+                             frequency, start_period, _msr_relative(mode))
 
 
 def x11_msr_policy(ratio):
@@ -135,13 +144,13 @@ def x11_msr_policy(ratio):
 
 
 def x11_msr_pilot(series, *, frequency=12, mode="additive"):
-    return _kalos._msr_pilot(series, frequency, _msr_relative(mode))
+    return _kalos._msr_pilot(_series(series, "x11_msr_pilot"), frequency, _msr_relative(mode))
 
 
 def x11_msr_select(series, *, frequency=12, start_period=1, mode="additive",
                    iteration_policy="jdplus", backcasts=0, forecasts=0, max_iterations=1000):
-    result = _kalos._msr_select(series, frequency, start_period, _msr_relative(mode), iteration_policy,
-                               backcasts, forecasts, max_iterations)
+    result = _kalos._msr_select(_series(series, "x11_msr_select"), frequency, start_period,
+                                _msr_relative(mode), iteration_policy, backcasts, forecasts, max_iterations)
     return dict(result, frequency=frequency, iteration_policy=iteration_policy,
                 selected_filter=_FILTER_NAMES[result["selected_filter"]] if result["status"] == "available" else None)
 
@@ -162,13 +171,15 @@ def x11_msr_resolve(plan, selection):
 def x11_seasonal_normalize(series, filters, *, frequency=12, start_period=1, extend=0, mode="additive"):
     if mode != "additive":
         raise ValueError("seasonal normalization requires additive mode")
-    return _kalos._seasonal_normalize(series, frequency, start_period, _fixed_filters(filters, frequency), extend)
+    return _kalos._seasonal_normalize(_series(series, "x11_seasonal_normalize"), frequency, start_period,
+                                      _fixed_filters(filters, frequency), extend)
 
 
 def x11_initial_additive(series, filters, *, frequency=12, start_period=1, mode="additive"):
     if mode != "additive":
         raise ValueError("initial tables require additive mode")
-    result = _kalos._initial_additive(series, frequency, start_period, _fixed_filters(filters, frequency))
+    result = _kalos._initial_additive(_series(series, "x11_initial_additive"), frequency, start_period,
+                                      _fixed_filters(filters, frequency))
     result["tables"] = {key: result.pop(field) for key, field in
                         (("B1", "input"), ("B2", "trend"), ("B3", "seasonal_irregular"), ("B4d", "irregular"))}
     result["tables"]["B4a"] = result["seasonal"]["values"]

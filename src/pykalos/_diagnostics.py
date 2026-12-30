@@ -1,7 +1,7 @@
 """Seasonal and trading-day diagnostics and TRAMO preprocessing decisions."""
 import math
 from . import _kalos
-from ._validation import _finite_vector, _fixed_integer, _request_flag
+from ._validation import _finite_vector, _fixed_integer, _request_flag, _request_series
 
 
 def seasonal_spectral_peaks(series, *, frequency=12):
@@ -62,9 +62,16 @@ def attach_x13_td(result, tables, year, period, frequency, log):
 
 
 def tramo_prepare_model(series, template, *, start_year=1990, start_month=1, frequency=12):
-    """Prepare the initial TRAMO specification. Missing positions are zero-based."""
-    return _kalos._tramo_prepare_model([math.nan if v is None else v for v in series],
-                                       template, start_year, start_month, frequency)
+    """Prepare TRAMO from ordered real observations. None and NaN mark gaps.
+
+    Missing positions are zero-based. With frequency=4, start_month is the
+    one-based quarter number.
+    """
+    op = "tramo_prepare_model"
+    values = _request_series(series, "series", op, allow_boolean=False, allow_missing=True)
+    return _kalos._tramo_prepare_model(values, template, _fixed_integer(start_year, "start_year", op),
+                                       _fixed_integer(start_month, "start_month", op),
+                                       _fixed_integer(frequency, "frequency", op))
 
 
 def tramo_differencing_decision(series, orders=None, *, frequency=12, mean=True, log=False, seasonal=True, initial_round=True):

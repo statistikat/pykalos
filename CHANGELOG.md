@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- TRAMO model preparation and X-11 stages now reject unordered or
+  non-real observations before fitting or filtering. Missing entries retain
+  their calendar positions.
 - Updated the bundled Kalos core to `75d7b8b`. Setting
   `innovation_variance=0` in `seats_extract_wk` estimates the variance
   at the supplied SARIMA coefficients for monthly and quarterly data.

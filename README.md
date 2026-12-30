@@ -36,8 +36,17 @@ month of that quarter. A forecast starting in Q2 therefore has 2 in
 
 Pass ordinary Python sequences. Supply the calendar explicitly with one-based months
 or quarters. Row positions in the returned dictionaries are zero-based. A filtered
-series can carry separate `values` and `missing` arrays. For example, to estimate
-an integrated MA(1) model with missing observations and forecast on the original scale:
+series can carry separate `values` and `missing` arrays.
+
+For `tramo_prepare_model` and the X-11 stages, pass an ordered sequence of
+real observations. Mark gaps with `None` or `float("nan")`. NumPy masked
+entries also mark gaps. TRAMO preparation returns the interpolated series
+and the original positions of the gaps. X-11 filters mark outputs whose
+windows contain gaps. Both reject mappings, sets, binary data, booleans
+and complex observations.
+
+The following example estimates an integrated MA(1) model with missing
+observations and forecasts on the original scale.
 
 ```python
 import pykalos
@@ -197,9 +206,12 @@ keep the default `method="burman"`. Each row includes a component, information t
 one-based start month and values. `seats_from_tramo(series, ssq, effective,
 estimated, ...)` also restores fitted deterministic effects into `merged`
 rows. Supply AO, LS and TC effects as mappings with `type`, zero-based
-observation `position` and `coefficient`. TC uses the stock monthly decay
-of 0.7 in additive and multiplicative decompositions. Both operations use negative horizons for
-years and positive horizons for periods. The default forecast is two years.
+observation `position` and `coefficient`. In TRAMO, a TC retains 70% of
+its effect on the model scale at each observation, including forecasts.
+For quarterly data, a TC of 10 therefore contributes 10, 7 and 4.9 in
+successive quarters. X-13 uses a monthly rate, so its default quarterly
+factor is `0.7 ** 3`. Both SEATS operations use negative horizons for years
+and positive horizons for periods. The default forecast is two years.
 Legacy approximation covers the monthly airline retry and the mean-free
 (2,1,0)(1,1,0) seasonal re-estimation used in the mixed AO/LS fitted models.
 

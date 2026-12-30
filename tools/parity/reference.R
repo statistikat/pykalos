@@ -108,6 +108,9 @@ span$outliers$used <- TRUE
 variants$limited_span <- do.call(native_x13_fit_automatic,
     c(list(series=replace(a,81,a[81]+300),forecast=4L), span))
 q <- window(aggregate(a,nfrequency=4),start=c(1950,2))
+quarterly_gaps <- replace(q, c(1L, 7L, length(q)), NA_real_)
+variants$prepare_quarterly <- tramo_prepare_model(quarterly_gaps, "TR1")
+variants$filter_quarterly <- x11_filter(quarterly_gaps, "trend")
 variants$seats_variance_quarterly <- seats_extract_wk(q, 0, d=1, bd=1, theta=-.5, btheta=-.4,
                                                       log=TRUE, method="kalman_smoother")
 variants$td_quarterly <- native_residual_trading_days_tests(q, q/10, 1950, 4, frequency=4)

@@ -46,7 +46,7 @@ The raw entry rejects unknown keys and checks both outlier budgets before conver
 
 ## P2 — Exercise NumPy and make provider qualification reproducible
 
-**Implemented at the M5 checkpoint.** CI builds with the provider recipe from the exact Kalos revision in the lock and installs the wheel into a fresh environment. The minimal and NumPy jobs check the loaded OpenBLAS version, ABI, binary path and checksum. The NumPy job explicitly imports NumPy before running interoperability and request validation. A local source-archive wheel build passed on macOS ARM64. Hosted Linux results remain pending. [Workflow](.github/workflows/smoke.yml) · [Provider check](tools/check-wheel-provider.py)
+**Implemented at the M5 checkpoint.** CI builds with the provider recipe from the exact Kalos revision in the lock and installs the wheel into a fresh environment. The minimal and NumPy jobs check the loaded OpenBLAS version, ABI, binary path and checksum. The NumPy job explicitly imports NumPy before running interoperability and request validation. A local source-archive wheel build passed on macOS ARM64. The [Linux smoke jobs](https://github.com/statistikat/pykalos/actions/runs/52740537836) and [Linux and Windows wheels](https://github.com/statistikat/pykalos/actions/runs/52740537760) passed on main at `9ae4f3b`. [Workflow](.github/workflows/smoke.yml) · [Provider check](tools/check-wheel-provider.py)
 
 ## Verification of the current fixes
 

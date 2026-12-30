@@ -1,4 +1,5 @@
 """Shared scalar and series validation at the Python boundary."""
+from collections.abc import Mapping, Set
 from math import isfinite as _isfinite, isinf as _isinf
 from operator import index as _index
 
@@ -43,6 +44,11 @@ def _is_numpy_bool(value):
     # exactly a scalar whose type lives in the numpy module and is named
     # bool_ (numpy 1) or bool (numpy 2 renamed the public scalar type).
     return type(value).__module__ == "numpy" and type(value).__name__ in ("bool", "bool_")
+
+
+def _is_numpy_masked(value):
+    # Iterating a masked array yields this singleton for each masked row.
+    return type(value).__module__ == "numpy.ma.core" and type(value).__name__ == "MaskedConstant"
 
 
 def _request_int(value, name, operation="x13_automatic"):
@@ -124,23 +130,24 @@ def _request_span(value, name):
             _request_int(endpoints[1], f"{name}[1]"))
 
 
-def _request_series(values, name, operation="x13_automatic", *, allow_boolean=True):
+def _request_series(values, name, operation="x13_automatic", *, allow_boolean=True, allow_missing=False):
     """Owned list of floats, or an explicit refusal; never text/binary/matrix."""
     if isinstance(values, _TEXT_TYPES):
         raise TypeError(
             f"{operation}: {name} must be a one-dimensional sequence of "
             f"numbers, got {_type_name(values)}; text/binary input is "
             f"refused (a digit string is not a series)")
-    if isinstance(values, dict) or hasattr(values, "keys"):
+    ndim = getattr(values, "ndim", None)
+    # A labelled one-dimensional vector can expose keys but iterate values.
+    if isinstance(values, Mapping) or (hasattr(values, "keys") and ndim != 1):
         raise TypeError(
             f"{operation}: {name} must be a one-dimensional sequence of "
             f"numbers, got a mapping; iterating a mapping's keys is never "
             f"a series")
-    if isinstance(values, (set, frozenset)):
+    if isinstance(values, Set):
         raise TypeError(
             f"{operation}: {name} must be an ordered sequence, got a "
             f"set; sets carry no calendar order")
-    ndim = getattr(values, "ndim", None)
     if ndim is not None:
         if ndim == 0:
             raise TypeError(
@@ -159,6 +166,9 @@ def _request_series(values, name, operation="x13_automatic", *, allow_boolean=Tr
             f"1-D array, got the non-iterable {_type_name(values)}") from exc
     out = []
     for i, v in enumerate(items):
+        if allow_missing and (v is None or _is_numpy_masked(v)):
+            out.append(float("nan"))
+            continue
         if _is_complex(v):
             raise TypeError(f"{operation}: {name} element {i} must be real; complex values are refused")
         if not allow_boolean and (isinstance(v, bool) or _is_numpy_bool(v)):
