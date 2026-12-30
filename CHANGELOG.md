@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Updated the bundled Kalos core to `75d7b8b`. Setting
+  `innovation_variance=0` in `seats_extract_wk` estimates the variance
+  at the supplied SARIMA coefficients for monthly and quarterly data.
+- Exact R/Python checks now reject non-boolean missing flags inside
+  X-11 tables and check TRAMO/SEATS forecast dates.
+
 - Quarterly X-13 and TRAMO/SEATS fits now report residual trading-day F-tests
   for the adjusted and irregular components. The standalone test also accepts
   `frequency=4`. R/Python comparisons check both tests at both frequencies.

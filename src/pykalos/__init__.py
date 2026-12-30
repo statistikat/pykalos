@@ -587,6 +587,12 @@ def seats_extract_wk(series, innovation_variance, *, frequency=12, start_year=19
                      smod=0.8, smod_pi=0.8):
     """Extract dated initial and final WK rows for a fixed monthly or quarterly SARIMA model.
 
+    Set innovation_variance to zero to estimate it at the supplied coefficients.
+    This needs three years of complete data and positive residual degrees of
+    freedom. A positive value supplies the variance directly. For quarterly
+    series, start_month is the quarter number and each row starts at the
+    corresponding calendar month.
+
     Each row carries component, information, one-based start month, start year,
     and owned values. Successful fits include diagnostics["seats_wk"] for the
     observed initial components. Negative horizons are in years. The core reports its
@@ -654,6 +660,8 @@ def tramoseats_fit(series, *, template="RSA0", frequency=12, start_year=1990, st
     Successful fits report the seasonal and irregular variance tests and
     their cross-correlation test under diagnostics["seats_wk"].
     Horizon counts are periods when nonnegative and years when negative.
+    With frequency=4, start_month and series_forecast_domain["start_month"]
+    use quarter numbers. Dated component rows use calendar months.
     """
     if not isinstance(template, str):
         raise TypeError("template must be a string")

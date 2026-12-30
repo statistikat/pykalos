@@ -96,6 +96,7 @@ variants$arma_seats <- fitted_arma_information(ts)
 variants$arma_automatic <- fitted_arma_information(auto)
 variants$seats_kalman <- seats_extract_wk(a, 2, d=1, bd=1, theta=-.5, btheta=-.4,
                                          method="kalman_smoother")
+variants$seats_variance <- seats_extract_wk(a, 0, d=1, bd=1, theta=-.5, btheta=-.4)
 gaps <- replace(a, c(13, 16, 19, 20, 30), NA_real_)
 variants$gaps_stock <- native_x13_estimated_fit(gaps, "RSA0")
 variants$gaps_auto <- do.call(native_x13_fit_automatic, c(list(series=gaps,forecast=4L), modules))
@@ -107,6 +108,8 @@ span$outliers$used <- TRUE
 variants$limited_span <- do.call(native_x13_fit_automatic,
     c(list(series=replace(a,81,a[81]+300),forecast=4L), span))
 q <- window(aggregate(a,nfrequency=4),start=c(1950,2))
+variants$seats_variance_quarterly <- seats_extract_wk(q, 0, d=1, bd=1, theta=-.5, btheta=-.4,
+                                                      log=TRUE, method="kalman_smoother")
 variants$td_quarterly <- native_residual_trading_days_tests(q, q/10, 1950, 4, frequency=4)
 variants$fixed_quarterly <- native_x13_fit(q, seasonal=rep("s3x3",4), trend_length=5)
 variants$automatic_quarterly <- do.call(native_x13_fit_automatic,
@@ -119,6 +122,12 @@ variants$arma_tr0 <- fitted_arma_information(variants$seats_RSA0)
 variants$arma_quarterly <- fitted_arma_information(variants$x13_RSA0)
 # Strip S3 classes and serialize data frames by column, retaining missing entries.
 plain <- function(v) {
+    # Preserve the forecast start period before removing time series attributes.
+    if (is.list(v) && identical(v$method, "tramoseats") && is.ts(v$series_forecast_stdev)) {
+        first <- start(v$series_forecast_stdev)
+        v$series_forecast_domain <- list(start_year=first[1], start_month=first[2],
+                                         length=length(v$series_forecast_stdev))
+    }
     if (is.list(v)) return(lapply(v, plain))
     if (is.matrix(v)) return(unname(v))
     if (is.factor(v)) return(as.character(v))
