@@ -158,6 +158,28 @@ class SeatsOracle(unittest.TestCase):
                 accepted += 1
         self.assertEqual((accepted, approximated, points), (6, 2, 11343))
 
+    def test_quarterly_tc_removal_and_restoration(self):
+        baseline = [100 + i + i % 7 for i in range(72)]
+        options = dict(ssq=240, effective=67, estimated=2, d=1, bd=1, theta=[-.5], btheta=[-.4],
+                       frequency=4, start_month=2, forecast=4, backcast=3)
+        clean = pykalos.seats_from_tramo(baseline, **options)
+        # TRAMO applies 0.7 once per quarter, including after the sample.
+        observed = [10., 7., 4.9]
+        series = baseline.copy()
+        series[-3:] = [x + effect for x, effect in zip(series[-3:], observed, strict=True)]
+        fit = pykalos.seats_from_tramo(series, outliers=[dict(type="TC", position=69, coefficient=10.)], **options)
+        self.assertEqual(fit["status"], "ok")
+        self.assertEqual(fit["final"], clean["final"])
+        for component in ("Irregular", "SeasonallyAdjusted", "Series"):
+            for kind, expected in (("Backcast", [0.] * 3), ("Value", [0.] * 69 + observed),
+                                   ("Forecast", [3.43, 2.401, 1.6807, 1.17649])):
+                with self.subTest(component=component, kind=kind):
+                    rows = [next(row["values"] for row in result["merged"]
+                                 if row["component"] == component and row["information"] == kind)
+                            for result in (fit, clean)]
+                    for actual, original, effect in zip(*rows, expected, strict=True):
+                        self.assertAlmostEqual(actual - original, effect, delta=1e-12)
+
     def test_request_boundary(self):
         data = [1.] * 96
         for arguments in (dict(d=False), dict(d=1.0), dict(forecast=-(2**30)), dict(start_month=13),

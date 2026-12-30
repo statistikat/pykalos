@@ -619,8 +619,9 @@ def seats_from_tramo(series, ssq, effective, estimated, *, frequency=12, start_y
     Pass the interpolated original-scale observations, fitted residual sum of
     squares, effective observations and number of estimated parameters. Each
     outlier mapping contains type (AO, LS or TC), zero-based observed position
-    and coefficient. A TC uses the stock monthly decay of 0.7. The result
-    includes initial, final WK and merged rows. Successful decompositions
+    and coefficient. A TC retains 70% of its effect per observation, once
+    per quarter for quarterly series. The result includes initial, final
+    WK and merged rows. Successful decompositions
     include diagnostics["seats_wk"] for the observed initial components.
     """
     spec = locals().copy()

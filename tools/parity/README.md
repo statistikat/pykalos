@@ -34,7 +34,9 @@ This verifies both installed commits against their locks, then compares the repo
 
 ## Coverage
 
-The 89 cases use AirPassengers, copies with missing observations or an outlier at the end of a detection window, quarterly totals starting in the second quarter, and UKgas. Comparisons include component series, B/C/D tables, forecasts, fitted ARMA scores and covariance, regression covariance, residuals, spectral peaks and SEATS Kalman smoothing. The adapters account for calendar masks, R's one-based indices, and differences in the bindings' table layouts.
+The 91 cases use AirPassengers, copies with missing observations or an outlier at the end of a detection window, quarterly totals starting in the second quarter, and UKgas. Comparisons include component series, B/C/D tables, forecasts, fitted ARMA scores and covariance, regression covariance, residuals, spectral peaks and SEATS Kalman smoothing. The adapters account for calendar masks, R's one-based indices, and differences in the bindings' table layouts.
+
+Two quarterly cases introduce gaps at the first, seventh and last observations. They check TRAMO interpolation and missing positions, and X-11 trend values and missing flags. Regenerate older reference files to include these cases.
 
 Two cases pass zero innovation variance to `seats_extract_wk`. They compare monthly Burman and quarterly log-scale Kalman components and diagnostics. For TRAMO/SEATS fits, the R forecast series supplies the starting year, period and length for `series_forecast_domain`. Component rows retain their calendar months.
 
