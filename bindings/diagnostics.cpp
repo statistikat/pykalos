@@ -34,10 +34,8 @@ void bind_diagnostics(py::module_& m) {
                         "seasonal_f"_a=pykalos_records::convert_optional(tests.seasonal_f, test));
     });
     m.def("_residual_trading_days_tests", [](const std::vector<double>& sa, const std::vector<double>& irr,
-                                            int year, int month) {
-        if (year < 1 || year > 9999 || month < 1 || month > 12)
-            throw py::value_error("expected a valid monthly start in years 1 through 9999");
-        const auto tests = kalos::residual_trading_days_tests(sa, year, month, irr, year, month);
+                                            int year, int month, int frequency) {
+        const auto tests = kalos::residual_trading_days_tests(sa, year, month, irr, year, month, frequency);
         auto test = [](auto item) { return py::dict("value"_a=item.statistic, "pvalue"_a=item.p_value); };
         return py::dict("td-sa-all"_a=test(tests.sa_all), "td-sa-last"_a=test(tests.sa_last),
                         "td-i-all"_a=test(tests.irregular_all), "td-i-last"_a=test(tests.irregular_last));

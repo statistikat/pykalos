@@ -8,7 +8,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        python: ['3.12']
         dependencies: [minimal, numpy]
+        include:
+          - python: '3.10'
+            dependencies: minimal
     defaults:
       run:
         working-directory: pykalos
@@ -18,7 +22,7 @@ jobs:
           path: pykalos
       - uses: actions/setup-python@v6
         with:
-          python-version: '3.12'
+          python-version: ${{ matrix.python }}
       - name: Read the provider tooling revision from the source lock
         id: core
         run: |
@@ -48,9 +52,36 @@ jobs:
         run: |
           python -c 'import importlib.util; assert importlib.util.find_spec("numpy") is None'
           python -m unittest discover -s tests -v
+          python -m unittest discover -s tools/parity -v
         env:
           OPENBLAS_NUM_THREADS: '1'
           OMP_NUM_THREADS: '2'
+      - name: Check out the matching R binding
+        if: matrix.python == '3.12' && matrix.dependencies == 'minimal'
+        uses: actions/checkout@v5
+        with:
+          repository: statistikat/rkalos
+          ref: de0366fa97a73cb8b0197e52b9dc2a92f3b89554
+          path: rkalos
+      - uses: r-lib/actions/setup-r@v2
+        if: matrix.python == '3.12' && matrix.dependencies == 'minimal'
+        with:
+          use-public-rspm: true
+      - name: Compare R and Python with the same OpenBLAS build
+        if: matrix.python == '3.12' && matrix.dependencies == 'minimal'
+        env:
+          KALOS_BLAS_PROVIDER: openblas
+          KALOS_OPENBLAS_ROOT: ${{ github.workspace }}/pykalos/build/openblas
+          OPENBLAS_NUM_THREADS: '1'
+          OMP_NUM_THREADS: '2'
+          KALOS_NUM_THREADS: '2'
+          MAKEFLAGS: -j2
+        run: |
+          Rscript -e 'install.packages(c("Rcpp", "jsonlite"))'
+          R CMD INSTALL ../rkalos
+          Rscript --vanilla tools/parity/reference.R "$RUNNER_TEMP/rkalos.json"
+          "$RUNNER_TEMP/test-env/bin/python" tools/parity/compare.py --exact \
+            --r-core-lock ../rkalos/core.lock.json "$RUNNER_TEMP/rkalos.json"
       - if: matrix.dependencies == 'numpy'
         name: Test NumPy interoperability and input validation
         run: |

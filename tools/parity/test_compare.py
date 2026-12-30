@@ -1,6 +1,7 @@
 import unittest
 
-from compare import check, cross_provider_comparison, paired_fields, pick, seats_fields, verify_core_sources
+from compare import (check, cross_provider_comparison, paired_fields, pick, seats_fields,
+                     variant_fields, verify_core_sources)
 
 
 class ProviderComparisons(unittest.TestCase):
@@ -58,6 +59,23 @@ class ProviderComparisons(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cross_correlation.p_value"):
             check(pick(current, field), {"cross_correlation": {"p_value": 0.100000003}},
                   f"seats_RSA3.{field}", cross_provider=True)
+
+    def test_trading_day_records_are_required_on_both_components(self):
+        manifest = paired_fields({}, archived=False)
+        variants = ("seats_RSA3", "x13_RSA2c", "automatic_quarterly", "fixed_quarterly")
+        extra = variant_fields(manifest, variants, archived=False)
+        for route in ("native_x13_fit", "native_x13_estimated_fit", "native_x13_fit_automatic",
+                      "native_tramoseats_fit", *variants):
+            for component in ("sa", "i"):
+                name = "td.ftest." + component
+                field = "diagnostics." + name
+                self.assertIn(field, (manifest | extra)[route].split())
+                with self.assertRaises(KeyError):
+                    pick({"diagnostics": {}}, field)
+                record = {"value": 1.5, "pvalue": 0.2}
+                selected = pick({"diagnostics": {name: record}}, field)
+                with self.assertRaisesRegex(ValueError, "pvalue"):
+                    check(selected, dict(record, pvalue=0.201), route + "." + field, cross_provider=True)
 
     def test_only_known_distinct_providers_enable_exception(self):
         openblas = {"provider": "OpenBLAS"}

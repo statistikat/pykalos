@@ -142,6 +142,12 @@ def evaluate(a, modules, *, gas=None):
     for preset in ("RSA0", "RSA1", "RSA2c"):
         variants["x13_" + preset] = p.x13_estimated(q, template=preset, frequency=4, start_year=1950, start_month=2)
     if gas is not None:
+        variants["td_quarterly"] = p.native_residual_trading_days_tests(
+            q, [v / 10 for v in q], 1950, 4, frequency=4)
+        variants["fixed_quarterly"] = p.native_x13_fit(
+            q, seasonal=["s3x3"] * 4, trend_length=5, frequency=4, start_year=1950, start_period=2)
+        variants["automatic_quarterly"] = p.native_x13_fit_automatic(
+            q, **modules, first_year=1950, start_period=2, frequency=4, backcast=3, forecast=2)
         estimated = results["native_x13_estimated_fit"]
         run("seasonal_spectral_peaks", estimated["residuals"]["tsres"])
         run("fitted_arma_information", estimated)
@@ -214,8 +220,9 @@ FIELDS = {
     "seats_extract_wk": "status initial=@initial final=@final",
     "seats_from_tramo": "status effective_backcast effective_forecast initial=@initial final=@final merged=@merged",
     "native_tramo_preprocess": "model.phi model.theta model.bphi model.btheta likelihood residuals.tsres residuals.ser residuals.lb.value residuals.doornikhansen.value",
-    "native_tramoseats_fit": "initial=@initial final=@final merged=@merged finalSA finalTrend finalIrregular finalSeasonal series_forecast_stdev calendar_effect calendar_effect_forecast likelihood residuals.tsres residuals.lb.value diagnostics.td.ftest.sa",
+    "native_tramoseats_fit": "initial=@initial final=@final merged=@merged finalSA finalTrend finalIrregular finalSeasonal series_forecast_stdev calendar_effect calendar_effect_forecast likelihood residuals.tsres residuals.lb.value",
 }
+TD_FIELDS = " diagnostics.td.ftest.sa diagnostics.td.ftest.i"
 X13 = "status finalSA finalTrend finalIrregular preadjustment.tables=preadjustment finals.tables=finals results.d10 results.d11 results.d12 results.d13 results.c17 selection.b.tables=selection.b.tables selection.c.tables=selection.c.tables selection.d.tables=selection.d.tables"
 for route in ("native_x13_fit", "native_x13_estimated_fit", "native_x13_fit_automatic"):
     FIELDS[route] = X13
@@ -324,8 +331,12 @@ def paired_fields(reference, archived):
         if ("seasonal_spectral_peaks" in reference or "fitted_arma_information" in reference or
                 any("arma" in value.get("likelihood", {}) for value in reference.values() if isinstance(value, dict))):
             raise ValueError("Archived mode is only for references predating fitted ARMA information")
+        fields["native_tramoseats_fit"] += " diagnostics.td.ftest.sa"
         return fields
     fields.update(seasonal_spectral_peaks=".", fitted_arma_information=".")
+    fields["capabilities"] += " td_tests.frequencies td_tests.fields"
+    for route in ("native_x13_fit", "native_x13_estimated_fit", "native_x13_fit_automatic", "native_tramoseats_fit"):
+        fields[route] += TD_FIELDS
     fields["interpolation_information"] += " points_original"
     for route in ("native_tramo_preprocess", "native_tramoseats_fit"):
         fields[route] += " regression_covariance model.parameters model.mean_coefficient template"
@@ -354,6 +365,44 @@ def verify_core_sources(r_lock, py_lock, r_revision, py_revision):
             any(r_lock[k] != py_lock[k] for k in ("repository", "version", "source_manifest_sha256"))):
         raise ValueError("The Kalos core sources differ between the two locks")
     return len(r_files)
+
+
+def variant_fields(manifest, variants, archived):
+    extra = {
+        "pseudo_level": manifest["native_x13_fit"],
+        "forecasts_delta": FIELDS["arma_forecasts"] + " conditional_covariance",
+        "interpolation_delta": manifest["interpolation_information"] + " conditional_covariance",
+        "automatic_td": manifest["native_x13_fit_automatic"],
+        "no_gaps": "status original covariance",
+        "no_forecasts": "status covariance",
+        "legacy": "legacy.sum_squares legacy.scaled_residuals legacy.unit_residuals=legacy.residuals",
+        "regressors": FIELDS["regression_likelihood"] + " effects.fitted=fitted_effect effects.residual_series=residual_series regression_kernel.whitened_response=whitened_response",
+        "joint": "coefficients covariance conditional_ml_covariance cross_covariance joint_covariance",
+        "residual_df": FIELDS["arma_residuals"], "info_df": FIELDS["arma_information"],
+        "henderson": FIELDS["x11_filter"], "seasonal_endpoint": FIELDS["x11_filter"],
+        "trend_relative": FIELDS["x11_trend_select"],
+    }
+    if not archived:
+        extra["td_quarterly"] = manifest["native_residual_trading_days_tests"]
+        extra["fixed_quarterly"] = manifest["native_x13_fit"]
+        extra["automatic_quarterly"] = manifest["native_x13_fit_automatic"]
+        for case in ("peaks_quarterly", "arma_tramo", "arma_seats", "arma_automatic", "arma_tr0", "arma_quarterly"):
+            extra[case] = "."
+        extra["gaps_stock"] = manifest["native_x13_estimated_fit"]
+        extra["gaps_auto"] = extra["limited_span"] = manifest["native_x13_fit_automatic"]
+        extra["gaps_tramo"] = manifest["native_tramo_preprocess"].replace(" model.calendar=@calendar", "")
+    for name in variants:
+        if name.startswith("x13_"):
+            extra[name] = manifest["native_x13_estimated_fit"]
+        if name == "seats_kalman":
+            extra[name] = manifest["seats_extract_wk"]
+        elif name.startswith("seats_"):
+            extra[name] = "initial=@initial final=@final merged=@merged finalSA finalTrend finalIrregular finalSeasonal series_forecast_stdev residuals.tsres residuals.lb.value"
+            if not archived:
+                extra[name] += TD_FIELDS
+                extra[name] += " likelihood regression_covariance model.mean_coefficient series"
+                extra[name] += " model.d model.bd" if name in ("seats_RSA0", "seats_gaps") else " model.parameters"
+    return extra
 
 
 def main():
@@ -385,36 +434,7 @@ def main():
             manifest["core_version"] = "version blas_integer_bits"
     cross_provider = cross_provider_comparison(r["core_version"], py["core_version"])
     failures = []
-    extra = {
-        "pseudo_level": FIELDS["native_x13_fit"],
-        "forecasts_delta": FIELDS["arma_forecasts"] + " conditional_covariance",
-        "interpolation_delta": manifest["interpolation_information"] + " conditional_covariance",
-        "automatic_td": manifest["native_x13_fit_automatic"],
-        "no_gaps": "status original covariance",
-        "no_forecasts": "status covariance",
-        "legacy": "legacy.sum_squares legacy.scaled_residuals legacy.unit_residuals=legacy.residuals",
-        "regressors": FIELDS["regression_likelihood"] + " effects.fitted=fitted_effect effects.residual_series=residual_series regression_kernel.whitened_response=whitened_response",
-        "joint": "coefficients covariance conditional_ml_covariance cross_covariance joint_covariance",
-        "residual_df": FIELDS["arma_residuals"], "info_df": FIELDS["arma_information"],
-        "henderson": FIELDS["x11_filter"], "seasonal_endpoint": FIELDS["x11_filter"],
-        "trend_relative": FIELDS["x11_trend_select"],
-    }
-    if not args.legacy_arma:
-        for case in ("peaks_quarterly", "arma_tramo", "arma_seats", "arma_automatic", "arma_tr0", "arma_quarterly"):
-            extra[case] = "."
-        extra["gaps_stock"] = manifest["native_x13_estimated_fit"]
-        extra["gaps_auto"] = extra["limited_span"] = manifest["native_x13_fit_automatic"]
-        extra["gaps_tramo"] = manifest["native_tramo_preprocess"].replace(" model.calendar=@calendar", "")
-    for name in variants:
-        if name.startswith("x13_"):
-            extra[name] = manifest["native_x13_estimated_fit"]
-        if name == "seats_kalman":
-            extra[name] = manifest["seats_extract_wk"]
-        elif name.startswith("seats_"):
-            extra[name] = "initial=@initial final=@final merged=@merged finalSA finalTrend finalIrregular finalSeasonal series_forecast_stdev residuals.tsres residuals.lb.value"
-            if not args.legacy_arma:
-                extra[name] += " likelihood regression_covariance model.mean_coefficient series"
-                extra[name] += " model.d model.bd" if name in ("seats_RSA0", "seats_gaps") else " model.parameters"
+    extra = variant_fields(manifest, variants, args.legacy_arma)
     if not data["variants"].keys() == variants.keys() == extra.keys():
         raise ValueError("The R and Python variants and comparison manifest must agree")
     r.update(data["variants"])

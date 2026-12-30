@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Quarterly X-13 and TRAMO/SEATS fits now report residual trading-day F-tests
+  for the adjusted and irregular components. The standalone test also accepts
+  `frequency=4`. R/Python comparisons check both tests at both frequencies.
+
 - Updated the bundled Kalos core to `a003145`. Added `fitted_arma_information()`
   and `seasonal_spectral_peaks()`, fitted ARMA data and regression covariance
   for TRAMO and X-13. X-13 now reports `series` and `fitted` on stock estimates.

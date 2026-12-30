@@ -165,7 +165,7 @@ def x13_fit(series, *, seasonal, trend_length, variables=(), log=False, frequenc
         "msr_policy": _fixed_name(msr_policy, "msr_policy"), "mode": _fixed_name(mode, "mode"),
         "backcast": _fixed_integer(backcast, "backcast"), "forecast": _fixed_integer(forecast, "forecast"),
     })
-    attach_x13_td(out, out.get("results"), start_year, start_period, frequency, log)
+    attach_x13_td(out, out.get("results"), start_year, out["start_period"], out["frequency"], log)
     out["sigma_policy_provenance"] = policy + (" (default)" if sigma is None else " (explicit)")
     return out
 
@@ -678,10 +678,10 @@ def tramoseats_fit(series, *, template="RSA0", frequency=12, start_year=1990, st
     result.update(template=preset, method="tramoseats", mode=mode, series=data)
     if result["status"] == "ok":
         initial = {r["component"]: r for r in result["initial"] if r["information"] == "Value"}
-        if frequency == 12 and "SeasonallyAdjusted" in initial and "Irregular" in initial:
+        if "SeasonallyAdjusted" in initial and "Irregular" in initial:
             sa, irr = initial["SeasonallyAdjusted"], initial["Irregular"]
             if (sa["start_year"], sa["start_month"]) == (irr["start_year"], irr["start_month"]):
-                attach_td(result, sa["values"], irr["values"], sa["start_year"], sa["start_month"])
+                attach_td(result, sa["values"], irr["values"], sa["start_year"], sa["start_month"], frequency)
         observed = {row["component"]: row["values"] for row in result["merged"] if row["information"] == "Value"}
         for key, component in (("finalSA", "SeasonallyAdjusted"), ("finalTrend", "Trend"),
                                ("finalSeasonal", "Seasonal"), ("finalIrregular", "Irregular")):
@@ -783,6 +783,7 @@ def capabilities():
     info["primitives"] = tuple(dict.fromkeys((*info["primitives"], *(n for n in __all__
         if n not in ("core_version", "capabilities")))))
     info["adjusted_seasonality"] = {"frequency": 12, "entry_point": "monthly_adjusted_seasonality"}
-    info["td_tests"] = {"frequency": 12, "entry_point": "native_residual_trading_days_tests"}
+    info["td_tests"] = {"frequency": 12, "frequencies": (4, 12), "fields": ("td.ftest.sa", "td.ftest.i"),
+                        "entry_point": "native_residual_trading_days_tests"}
     info["tramo_preprocessing"] = {"frequency": 12, "templates": ("TR1", "TR3", "TRfull")}
     return info
