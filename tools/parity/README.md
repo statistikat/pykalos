@@ -34,9 +34,13 @@ This verifies both installed commits against their locks, then compares the repo
 
 ## Coverage
 
-The 87 cases use AirPassengers, copies with missing observations or an outlier at the end of a detection window, quarterly totals starting in the second quarter, and UKgas. Comparisons include component series, B/C/D tables, forecasts, fitted ARMA scores and covariance, regression covariance, residuals, spectral peaks and SEATS Kalman smoothing. The adapters account for calendar masks, R's one-based indices, and differences in the bindings' table layouts.
+The 89 cases use AirPassengers, copies with missing observations or an outlier at the end of a detection window, quarterly totals starting in the second quarter, and UKgas. Comparisons include component series, B/C/D tables, forecasts, fitted ARMA scores and covariance, regression covariance, residuals, spectral peaks and SEATS Kalman smoothing. The adapters account for calendar masks, R's one-based indices, and differences in the bindings' table layouts.
 
-The comparator requires both `td.ftest.sa` and `td.ftest.i` with their statistics and p-values on all 22 fit cases. The quarterly cases include all seven TRAMO/SEATS templates, all three estimated X-13 templates, a fixed X-13 fit and an automatic fit with three backcasts and two forecasts. Direct tests also compare the full and last spans at both frequencies. Regenerate earlier 84-case exports to include the new cases.
+Two cases pass zero innovation variance to `seats_extract_wk`. They compare monthly Burman and quarterly log-scale Kalman components and diagnostics. For TRAMO/SEATS fits, the R forecast series supplies the starting year, period and length for `series_forecast_domain`. Component rows retain their calendar months.
+
+Exact mode checks both the type and the position of each missing flag in nested X-11 tables against the corresponding R observation. It checks the flags before applying them so that an underlying `NaN` cannot hide a missing observation marked as present.
+
+The comparator requires both `td.ftest.sa` and `td.ftest.i` with their statistics and p-values on all 22 fit cases. The quarterly cases include all seven TRAMO/SEATS templates, all three estimated X-13 templates, a fixed X-13 fit and an automatic fit with three backcasts and two forecasts. Direct tests also compare the full and last spans at both frequencies. Regenerate earlier exports to include the new cases.
 
 The comparator checks all three Wiener–Kolmogorov tests in both low-level SEATS calls, the monthly RSA5 fit and all seven quarterly templates. To replay a historical pair of builds from before fitted ARMA information and spectral peaks, pass `--legacy-arma`. For older pairs also missing the WK tests, add `--legacy-seats`. Each option rejects references that already contain the corresponding outputs.
 

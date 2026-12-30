@@ -28,6 +28,12 @@ when both components support the test. Each record contains `value` and
 model-scale components directly, use the quarter's first calendar month,
 for example `native_residual_trading_days_tests(sa, irregular, 1950, 4, frequency=4)`.
 
+For quarterly TRAMO/SEATS fits, the `start_month` argument and the forecast
+domain's `start_month` field use quarter numbers 1 to 4. In the `initial`,
+`final` and `merged` component rows, `start_month` gives the first calendar
+month of that quarter. A forecast starting in Q2 therefore has 2 in
+`series_forecast_domain` and 4 in the corresponding component row.
+
 Pass ordinary Python sequences. Supply the calendar explicitly with one-based months
 or quarters. Row positions in the returned dictionaries are zero-based. A filtered
 series can carry separate `values` and `missing` arrays. For example, to estimate
@@ -177,9 +183,16 @@ observation and forecast domains.
 Both report the selected trading-day, leap-year and Easter terms in
 `model["calendar"]`, with coefficients named in JVM order.
 
-For a fixed monthly SEATS model, `seats_extract_wk(series, innovation_variance, ...)`
+For a fixed monthly or quarterly SEATS model, `seats_extract_wk(series, innovation_variance, ...)`
 takes the fitted SARIMA coefficients and returns ordered `initial` and `final`
-component rows. Use `method="kalman_smoother"` for Kalman smoothing or
+component rows. Provide a positive innovation variance or set
+`innovation_variance=0` to estimate it with the supplied coefficients.
+Estimation requires at least three years of complete observations and
+positive residual degrees of freedom after differencing and accounting
+for the AR and MA orders. A log model requires positive observations.
+An exact fit can have zero standard errors and unavailable variance tests.
+
+Use `method="kalman_smoother"` for Kalman smoothing or
 keep the default `method="burman"`. Each row includes a component, information type, start year,
 one-based start month and values. `seats_from_tramo(series, ssq, effective,
 estimated, ...)` also restores fitted deterministic effects into `merged`

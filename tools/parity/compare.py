@@ -159,6 +159,10 @@ def evaluate(a, modules, *, gas=None):
         variants["arma_tr0"] = p.fitted_arma_information(variants["seats_RSA0"])
         variants["arma_quarterly"] = p.fitted_arma_information(variants["x13_RSA0"])
         variants["seats_kalman"] = p.seats_extract_wk(a, 2, method="kalman_smoother", **airline)
+        variants["seats_variance"] = p.seats_extract_wk(a, 0, **airline)
+        variants["seats_variance_quarterly"] = p.seats_extract_wk(
+            q, 0, d=1, bd=1, theta=[-.5], btheta=[-.4], log=True, method="kalman_smoother",
+            frequency=4, start_year=1950, start_month=2)
         gaps = a.copy()
         for i in (12, 15, 18, 19, 29):
             gaps[i] = math.nan
@@ -230,7 +234,19 @@ for route in ("native_x13_fit", "native_x13_estimated_fit", "native_x13_fit_auto
         FIELDS[route] += " series_forecast_stdev x11_mstats irregular_forecast residuals.tsres residuals.ser residuals.lb.value model.log_likelihood=log_likelihood model.aicc=aicc"
 
 
-def masked(data):
+def r_missing(value):
+    return value in (None, "NA", "NaN")
+
+
+def masked(reference, data, path, *, exact):
+    if exact:
+        # A NaN placeholder can hide a cleared flag after masking. Compare
+        # boolean identity first, including unboxed length-one R vectors.
+        source = reference if isinstance(reference, list) else [reference]
+        for i, (value, missing) in enumerate(zip(source, data["missing"], strict=True)):
+            expected = r_missing(value)
+            if missing is not expected:
+                raise ValueError(f"{path}.missing[{i}] R={expected!r} Python={missing!r}")
     return [None if missing else value for value, missing in zip(data["values"], data["missing"], strict=True)]
 
 
@@ -251,7 +267,8 @@ def pick(data, path):
     if path == ".":
         return data
     if path == "@transformed":
-        return masked(data)
+        # Keep the original flags until check() can validate them in exact mode.
+        return {"values": data["values"], "missing": data["missing"]}
     if path == "@orders":
         return [data["orders"][key] for key in ("p", "d", "q", "bp", "bd", "bq")]
     if path == "@one_based_missing":
@@ -288,7 +305,7 @@ def pick(data, path):
 
 def check(a, b, path, *, cross_provider=False, exact=False):
     if isinstance(b, dict) and "values" in b and "missing" in b and not isinstance(a, dict):
-        b = masked(b)
+        b = masked(a, b, path, exact=exact)
     if isinstance(a, dict):
         if not isinstance(b, dict) or not a.keys() <= b.keys() or any(b[k] != [] for k in b.keys() - a.keys()):
             raise ValueError(f"{path} fields differ: {a.keys()} vs {list(b) if isinstance(b, dict) else type(b)}")
@@ -301,7 +318,7 @@ def check(a, b, path, *, cross_provider=False, exact=False):
             raise ValueError(f"{path} expected length {len(a)}, got {len(b) if hasattr(b, '__len__') else b}")
         return sum(check(x, y, f"{path}[{i}]", cross_provider=cross_provider, exact=exact)
                    for i, (x, y) in enumerate(zip(a, b)))
-    if a in (None, "NA", "NaN"):
+    if r_missing(a):
         equal = b is None or isinstance(b, float) and math.isnan(b)
     elif exact and (isinstance(a, bool) or isinstance(b, bool)):
         equal = a is b
@@ -338,6 +355,7 @@ def paired_fields(reference, archived):
     for route in ("native_x13_fit", "native_x13_estimated_fit", "native_x13_fit_automatic", "native_tramoseats_fit"):
         fields[route] += TD_FIELDS
     fields["interpolation_information"] += " points_original"
+    fields["native_tramoseats_fit"] += " series_forecast_domain"
     for route in ("native_tramo_preprocess", "native_tramoseats_fit"):
         fields[route] += " regression_covariance model.parameters model.mean_coefficient template"
     for route in ("native_x13_estimated_fit", "native_x13_fit_automatic"):
@@ -394,13 +412,13 @@ def variant_fields(manifest, variants, archived):
     for name in variants:
         if name.startswith("x13_"):
             extra[name] = manifest["native_x13_estimated_fit"]
-        if name == "seats_kalman":
+        if name in ("seats_kalman", "seats_variance", "seats_variance_quarterly"):
             extra[name] = manifest["seats_extract_wk"]
         elif name.startswith("seats_"):
             extra[name] = "initial=@initial final=@final merged=@merged finalSA finalTrend finalIrregular finalSeasonal series_forecast_stdev residuals.tsres residuals.lb.value"
             if not archived:
                 extra[name] += TD_FIELDS
-                extra[name] += " likelihood regression_covariance model.mean_coefficient series"
+                extra[name] += " likelihood regression_covariance model.mean_coefficient series series_forecast_domain"
                 extra[name] += " model.d model.bd" if name in ("seats_RSA0", "seats_gaps") else " model.parameters"
     return extra
 

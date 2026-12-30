@@ -85,10 +85,6 @@ class SeatsOracle(unittest.TestCase):
                 options.update(zip(("xl", "epsphi", "rmod", "smod", "smod_pi"), map(float, knobs[:5])))
                 for name in ("phi", "theta", "bphi", "btheta"):
                     options[name] = list(map(float, fields("req " + name)))
-                if cid == "x_var0":
-                    with self.assertRaisesRegex(ValueError, "innovation variance 0"):
-                        pykalos.seats_extract_wk(**options)
-                    continue
                 result = pykalos.seats_extract_wk(**options)
                 self.assertEqual([result["status"]], facts[cid, "status"])
                 self.assertEqual("diagnostics" in result, result["status"] == "ok")
@@ -114,8 +110,36 @@ class SeatsOracle(unittest.TestCase):
                             self.assertEqual(bits(row["values"]), bits(values))
                             rows += 1
                             points += len(values)
-        self.assertEqual((len(cases), rows, points), (36, 1135, 59908))
+        self.assertEqual((len(cases), rows, points), (36, 1164, 61204))
         self.assertEqual((kalman_rows, kalman_points), (66, 3744))
+
+    def test_estimated_variance_matches_supplied_jdemetra_scale(self):
+        # JDemetra+ 3.9.0 SeatsWkExtractionProbe on the 96-point E series.
+        values, = (r["line"] for r in csv_records("inputs.csv")
+                   if r["id"] == "x_srcE" and r["line"].startswith("values "))
+        series = list(map(float, values.split()[1:]))
+        for frequency, method, log, variance in (
+                (12, "burman", False, 51.136886145078100),
+                (4, "kalman_smoother", True, 0.024665442382255850)):
+            with self.subTest(frequency=frequency, method=method):
+                options = dict(frequency=frequency, method=method, log=log,
+                               d=1, bd=1, theta=[-.45], btheta=[-.35])
+                actual = pykalos.seats_extract_wk(series, 0, **options)
+                self.assertEqual(actual["status"], "ok")
+                self.assertEqual(actual, pykalos.seats_extract_wk(series, variance, **options))
+
+    def test_variance_estimation_requires_a_valid_sample(self):
+        for frequency in (4, 12):
+            with self.subTest(frequency=frequency), self.assertRaisesRegex(ValueError, "three years"):
+                pykalos.seats_extract_wk([1.] * (3 * frequency - 1), 0, frequency=frequency)
+        with self.assertRaisesRegex(ValueError, "positive residual degrees of freedom"):
+            pykalos.seats_extract_wk([1.] * 12, 0, frequency=4, d=2, bd=2,
+                                     theta=[-.45], btheta=[-.35])
+        for variance in (0, 1):
+            with self.subTest(variance=variance), self.assertRaisesRegex(ValueError, "positive"):
+                pykalos.seats_extract_wk([10.] * 95 + [0.], variance, log=True)
+            with self.subTest(variance=variance), self.assertRaisesRegex(ValueError, "finite"):
+                pykalos.seats_extract_wk([10.] * 95 + [float("inf")], variance)
 
     def test_fitted_tramo(self):
         fitted = dict(grouped_records("bridge.txt"))
@@ -225,6 +249,18 @@ class SeatsDiagnostics(unittest.TestCase):
                            ("cross_correlation", 45, .982091007436025)):
             self.assertEqual(tests[name]["n"], n)
             self.assertAlmostEqual(tests[name]["p_value"], p, delta=1e-8)
+
+    def test_quarterly_forecast_dates(self):
+        totals = [sum(self.air[i:i+3]) for i in range(0, len(self.air), 3)]
+        for period in range(1, 5):
+            with self.subTest(period=period):
+                fit = pykalos.tramoseats_fit(totals, start_year=1949, start_month=period, frequency=4)
+                self.assertEqual(fit["series_forecast_domain"],
+                                 dict(start_year=1961, start_month=period, length=8))
+                row, = (r for r in fit["merged"]
+                        if r["component"] == "Series" and r["information"] == "Forecast")
+                self.assertEqual((row["start_year"], row["start_month"], len(row["values"])),
+                                 (1961, 3 * (period - 1) + 1, 8))
 
     def test_missing_seasonal_component(self):
         result = pykalos.seats_extract_wk(self.air, 1, d=1, theta=[-.3], mean_correction=False)

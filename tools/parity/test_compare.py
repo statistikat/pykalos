@@ -34,6 +34,32 @@ class ProviderComparisons(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "initial_coordinates"):
             check([-0.0], [0.0], "initial_coordinates", exact=True)
 
+    def test_exact_mode_checks_nested_masks_before_applying_them(self):
+        reference = {"B1": [2.0, None]}
+        table = {"values": [2.0, 99.0], "missing": [False, True]}
+        self.assertEqual(check(reference, {"B1": table}, "tables", exact=True), 2)
+        for i, bad in ((0, 0), (1, 1), (0, None), (1, "true")):
+            mask = table["missing"].copy()
+            mask[i] = bad
+            altered = {"B1": dict(table, missing=mask)}
+            with self.subTest(bad=bad), self.assertRaisesRegex(
+                    ValueError, rf"tables\.B1\.missing\[{i}\]"):
+                check(reference, altered, "tables", exact=True, cross_provider=True)
+            with self.assertRaisesRegex(ValueError, rf"transformed\.missing\[{i}\]"):
+                check(reference["B1"], pick(altered["B1"], "@transformed"), "transformed", exact=True)
+
+    def test_exact_mode_compares_mask_positions_even_with_nan_placeholders(self):
+        for missing in (None, "NA", "NaN"):
+            table = {"values": [float("nan")], "missing": [True]}
+            with self.subTest(missing=missing):
+                self.assertEqual(check([missing], table, "tables", exact=True), 1)
+                self.assertEqual(check(missing, table, "scalar", exact=True), 1)
+                table["missing"][0] = False
+                with self.assertRaisesRegex(ValueError, r"tables\.missing\[0\]"):
+                    check([missing], table, "tables", exact=True)
+        with self.assertRaisesRegex(ValueError, r"tables\.missing\[0\]"):
+            check([2.0], {"values": [2.0], "missing": [True]}, "tables", exact=True)
+
     def test_legacy_arma_requires_an_old_reference(self):
         old = {"native_tramo_preprocess": {"likelihood": {"ssq": 2}}}
         for current in ({"seasonal_spectral_peaks": None}, {"fitted_arma_information": {}},
