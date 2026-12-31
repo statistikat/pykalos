@@ -11,6 +11,8 @@ regenerate R reference values.
 | Workflow | Python entry points |
 | --- | --- |
 | X-13 adjustment | `x13_fit` for fixed monthly or quarterly fits, `x13_estimated` for stock monthly or quarterly fits, `x13_automatic` for monthly or quarterly automatic fits. `native_x13_fit_automatic` accepts the five explicit R-style specification blocks. |
+| Regressors and fit controls | Supply `td`, `user`, `td_test` and `control` to estimated X-13, automatic X-13 or TRAMO/SEATS. |
+| X-13 release updates | `native_x13_structure` extracts the selected model. `native_x13_refresh` re-estimates it for a revised or longer series. |
 | Independent series | `fit_batch` accepts named requests for `x13_estimated`, `x13_automatic` and `tramoseats`. Each outcome carries its fit, status and any error. |
 | TRAMO/SEATS adjustment | `tramoseats_fit` supports monthly and quarterly RSA0 through RSA5 and RSAfull. Use `native_tramo_preprocess` for monthly TR1, TR3 and TRfull preprocessing. |
 | SARIMA inference | `prepare_inputs`, fixed and regression likelihoods, ARMA parameter mapping, optimization, identification, information matrices, residuals, interpolation, forecasts and original-scale prediction moments. |
@@ -88,14 +90,17 @@ peak. The result is `None` when either test is unavailable, including for
 fewer than 80 monthly or 45 quarterly observations.
 
 Stock X-13, automatic X-13, TRAMO preprocessing and TRAMO/SEATS accept
-interior gaps marked with `float("nan")`. Keep both endpoints finite.
+interior gaps marked with `float("nan")`. Keep both endpoints finite by
+default. For the three adjustment routes, `control={"allow_endpoint_gaps": True}`
+allows interpolation at the ends. Direct X-11 and TRAMO/SEATS with named
+regressors require complete observations.
 For X-13, `fit["series"]` contains the interpolated observations. TRAMO/SEATS
 preserves the original gaps in `fit["series"]`. Automatic X-13 accepts an
 `outlier_span=(first, last)` with inclusive, zero-based indices.
 
 For a panel, set `KALOS_NUM_THREADS` to the desired worker count and
 `OPENBLAS_NUM_THREADS=1` before starting Python. OpenMP-enabled builds run
-independent stock fits concurrently. Each request uses its scalar function's
+independent fits concurrently, including fits with custom controls. Each request uses its scalar function's
 keyword arguments. A refused fit retains the engine status in its result.
 
 ```python
@@ -227,6 +232,87 @@ the selection and named coefficients before the outlier terms. The result includ
 estimated airline coefficients, the fitted likelihood and dated full residuals, selected Henderson lengths and
 MSR filter, eight extended X-11 tables, observation-domain final components,
 and one year of original-series, adjusted and trend forecasts.
+
+### Fit controls and dated regressors
+
+The same arguments work in `x13_estimated`, `x13_automatic`,
+`tramoseats_fit`, their `native_*` equivalents and `fit_batch`.
+For example, to estimate the effect of a campaign on monthly sales, pass
+one indicator per month. A named vector starts with the first observation.
+
+```python
+import pykalos
+
+fit = pykalos.x13_estimated(
+    sales, start_year=2000, start_month=1,
+    user={"campaign": campaign},
+    control={"transform": "none", "user_effects": ["Trend"], "forecast": 6},
+)
+if fit["fitted"]:
+    print(fit["external_regression"]["table"])
+```
+
+A column with its own start date takes the form
+`{"name": "work", "start": (1999, 12), "values": work}`. Pass a list of
+these records as `td` or `user`. Dates use a year and a one-based month or
+quarter. Each column must cover every observation. Backcasts and forecasts
+use the supplied extension where available and zero elsewhere. Column
+names must be unique and the free columns must be linearly independent.
+
+- `td_test="None"` retains the trading-day columns. To test them, use
+  `"Add"` or `"Remove"` for X-13 and `"Joint_F"` or `"Separate_T"`
+  for TRAMO/SEATS. A warning reports when selection drops the whole block.
+- The `external_regression` record lists retained trading-day columns
+  followed by user columns in input order. It includes the coefficient
+  table, covariance, joint test, degrees of freedom and adjusted input.
+  A fixed coefficient has `None` for its standard error and tests.
+- `control["user_coefficients"]` takes one value per user column. Zero
+  requests estimation. A nonzero value fixes the coefficient on the
+  modelling scale. `user_effects` defaults to `"Irregular"` per column.
+  Other allocations are `"Trend"`, `"Seasonal"`, `"SeasonallyAdjusted"`,
+  `"Series"`, `"CalendarEffect"` and `"Undefined"`. TRAMO/SEATS restores
+  these effects in the merged components after computing diagnostics.
+- The `control` mapping accepts `orders=(p, d, q, bp, bd, bq)`,
+  `transform` (`"auto"`, `"none"`, `"log"`), `mean`, `fixed_mean`
+  and zero-based, half-open `estimation` and `detection` spans. Set
+  `detection=[]` to disable detection. Predefined `outliers` are records
+  such as `{"type": "TC", "position": 30, "coefficient": 3.0}`. Positions
+  start at zero. Omit the coefficient or use zero to estimate an AO, LS,
+  TC or SO. The TC decay rate `tcrate` is monthly for X-13 and per
+  observation for TRAMO. Quarterly X-13 cubes the monthly rate.
+- Supply X-13 `fixed_coefficients` or TRAMO `fixed_parameters` in AR, MA,
+  seasonal AR, seasonal MA order. Use `None` for each free coefficient.
+  X-13 accepts `forecast`, `backcast`, `mode`, `seasonal`, `trend_length`,
+  `calendar_sigma`, `sigma_groups` and `bias` in `control`. Set
+  `preprocessing=False` for X-11 alone. TRAMO/SEATS accepts nested
+  `calendar` and `seats` dictionaries, for example
+  `control={"calendar": {"td": "TD3"}, "seats": {"algorithm": "KalmanSmoother"}}`.
+  Specify TRAMO/SEATS horizons as direct arguments.
+
+### Refresh a selected X-13 model
+
+```python
+previous = pykalos.x13_estimated(
+    sales[:-12], template="RSA2c", start_year=2000, start_month=1,
+)
+structure = pykalos.native_x13_structure(previous)
+updated = pykalos.native_x13_refresh(sales, previous)
+adjusted = updated["adjusted"]
+```
+
+Supply the full revised series. The start and frequency must match, the
+observations must be finite and the new release must include the original
+span. Refresh keeps the selected orders, transformation, mean decision,
+calendar, dated outliers and requested X-11 settings. It re-estimates
+coefficients and returns `adjusted`, `arima`, `regression`, `structure` and
+`domain`. Automatic filter lengths can change.
+
+Use a successful stock estimated or automatic X-13 fit. Older fits missing
+the selected calendar or requested filters need a fresh fit. Refresh
+excludes external designs, fixed calendar terms, stock-day and Julian
+calendars, length-of-period adjustments and X-11-only inputs.
+
+### Fixed X-13 fits
 
 For a fixed quarterly or monthly model, call `x13_fit` with explicit seasonal
 filters (one per period), a fixed Henderson length and zero horizons. The result includes the captured preadjustment

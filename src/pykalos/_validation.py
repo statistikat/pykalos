@@ -211,12 +211,13 @@ def _finite_number(value, field, operation):
     return value
 
 
-def _finite_vector(values, field, operation, *, allow_gaps=False):
+def _finite_vector(values, field, operation, *, allow_gaps=False, allow_endpoint_gaps=False):
     if getattr(values, "ndim", 1) == 1 and hasattr(values, "__len__") and len(values) >= 2**31:
         raise ValueError(f"{operation}: {field} exceeds the native index range")
     result = _request_series(values, field, operation, allow_boolean=False)
     if allow_gaps and result:
-        if not (_isfinite(result[0]) and _isfinite(result[-1])) or any(map(_isinf, result)):
+        if any(map(_isinf, result)) or (not allow_endpoint_gaps and
+                not (_isfinite(result[0]) and _isfinite(result[-1]))):
             raise ValueError(f"{operation}: {field} requires finite endpoints and no infinities")
     elif not all(_isfinite(value) for value in result):
         raise ValueError(f"{operation}: {field} must contain only finite values")

@@ -51,3 +51,49 @@ The comparator checks all three Wiener–Kolmogorov tests in both low-level SEAT
 Without `--exact`, floating-point comparisons use relative and absolute tolerances of 1e-10 by default.
 
 When Python uses OpenBLAS and R reports using its configured interface with R's packaged LAPACK, R's packaged BLAS, or Accelerate, central differences can amplify provider rounding. The fixture showed differences up to 3.04e-9 in optimizer gradient diagnostics, 3.42e-10 in information gradients, and 3.34e-8 relative in affected Hessian and covariance entries. The comparator allows 5e-9 absolute for the optimizer gradient diagnostics, 5e-10 absolute for the information gradients, and 5e-8 relative for the affected Hessian and covariance fields. Point estimates, other numerical fields, and discrete fields use the default checks. Matching or unrecognized provider metadata uses the default checks for every field.
+
+## Dated regressors, model controls and X-13 refresh
+
+Use the same Kalos revision and numerical provider in R and Python. The
+Linux smoke job runs both additional comparisons after the 91 base cases.
+
+```sh
+Rscript --vanilla tools/parity/controls.R /tmp/controls.json
+python3 tools/parity/controls.py /tmp/controls.json
+Rscript --vanilla tools/parity/refresh.R /tmp/refresh.json
+python3 tools/parity/refresh.py /tmp/refresh.json
+```
+
+### Dated regressors and controls
+
+The 30 controls cases span monthly and quarterly data on all three fit
+routes. They exercise retained, selected and dropped trading-day blocks,
+mixed fixed and free terms, estimation windows, forecasts and backcasts.
+The comparison requires exact estimates, likelihoods, residuals, core
+diagnostics, forecast errors, covariance, standard errors and t-statistics.
+P-values must match to 1e-10 relative tolerance, including very small tails.
+The joint F-statistic allows 1e-10 relative or absolute error. The tests
+also check that the joint diagnostic agrees with the external regression
+record.
+
+R can use a separate BLAS for its own matrix products. The default check
+allows 1e-10 relative or absolute error on adjusted inputs and restored
+components. Add `--exact-effects` to `controls.py` to require exact agreement
+on those fields as well. This works with the column-wise fused updates in
+R’s macOS BLAS.
+
+### Locked X-13 refresh
+
+The 40 refresh cases compare the selected structure, dates, coefficients
+and adjusted values exactly. They cover a Q2 start, all four outlier types,
+trading days, Easter, an explicit module TC rate and X-11 options.
+
+Of these cases, 24 test a monthly temporary-change (TC) rate of 0.5 or
+0.9 supplied through `control`. Each estimated and automatic X-13 fit is
+replayed on unchanged data, revised history and a one-year extension at
+both frequencies. The automatic module specifies 0.8 to check that the
+control takes precedence. The snapshot retains the monthly rate and
+quarterly effects decay by its cube per quarter. In the case names,
+`tc_monthly_estimated_5_revise` denotes a monthly estimated fit with
+a 0.5 override and revised history. Regenerate references with a build
+of rkalos that preserves the effective TC rate.
