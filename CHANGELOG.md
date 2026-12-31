@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Estimated and automatic X-13 and TRAMO/SEATS now accept named trading-day
+  and user regressors, model controls and fixed effects in scalar and
+  batched fits. Results include inference for retained external columns.
+- Added `native_x13_structure` and `native_x13_refresh` for revisions and
+  extensions of stock X-13 releases. New fits retain calendar and filter
+  settings and the effective monthly TC decay rate.
+
 - ARMA coefficient blocks and starting values now reject mappings, sets
   and binary input before interpreting values by lag. Automatic X-13
   rejects Boolean observations in both product and raw requests.

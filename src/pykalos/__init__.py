@@ -3,6 +3,9 @@ from math import isnan as _isnan
 
 from . import _kalos
 from ._batch import fit_batch, staged_fit as _staged_fit
+from ._controls import controls as _controls, endpoint_flag as _endpoint_flag
+from ._external import prepare_design as _prepare_design
+from ._refresh import native_x13_structure, native_x13_refresh
 from ._estimation import estimate_sarima_fixed
 from ._preparation import prepare_regression, prepare_series
 from ._validation import (
@@ -247,8 +250,9 @@ def tramo_residual_trading_days(residuals, *, estimation_start_year, estimation_
 
 
 @_staged_fit
-def x13_estimated(series, *, template="RSA0", start_year, start_month, frequency=12, forecast_error_months=None):
-    """Estimate a stock monthly or quarterly X-13 model and return fitted components and one year of forecasts.
+def x13_estimated(series, *, template="RSA0", start_year, start_month, frequency=12,
+                  forecast_error_months=None, td=None, user=None, td_test="None", control=None):
+    """Estimate a monthly or quarterly X-13 model with optional controls and regressors.
 
     RSA0 estimates the additive airline model. RSA1 selects the log/level
     transformation and detects stock outliers. RSA2c also selects working
@@ -256,24 +260,34 @@ def x13_estimated(series, *, template="RSA0", start_year, start_month, frequency
     the forecast interval. Final components cover the observation interval.
     Residuals include their standard error, Ljung–Box and Doornik–Hansen tests.
     Original-series forecast standard errors start immediately after the sample.
-    Their nonnegative horizon is independent of the stock one-year point forecasts.
+    By default the error horizon follows the point forecast horizon (one
+    year for stock fits). Set forecast_error_months to override it.
+    Supply named trading-day and user columns via td and user. The control
+    mapping accepts zero-based half-open estimation and detection spans.
     """
     presets = {"RSA0": "RSA0", "RSA1": "RSA1", "RSA2C": "RSA2c"}
     if not isinstance(template, str) or template.upper() not in presets:
         raise ValueError("x13_estimated supports the RSA0, RSA1 and RSA2c templates")
     preset = presets[template.upper()]
-    data = _finite_vector(series, "series", "x13_estimated", allow_gaps=True)
+    data = _finite_vector(series, "series", "x13_estimated", allow_gaps=True,
+                          allow_endpoint_gaps=_endpoint_flag(control))
     year = _fixed_integer(start_year, "start_year", "x13_estimated")
     month = _fixed_integer(start_month, "start_month", "x13_estimated")
     frequency = _fixed_integer(frequency, "frequency", "x13_estimated")
     if frequency not in (4, 12) or not 1 <= month <= frequency or not 1 <= year <= 9999:
         raise ValueError("x13_estimated requires a valid monthly or quarterly date in years 1 through 9999")
-    if forecast_error_months is None:
-        forecast_error_months = frequency
-    error_months = _fixed_integer(forecast_error_months, "forecast_error_months", "x13_estimated")
-    if error_months < 0:
-        raise ValueError("x13_estimated forecast_error_months must be nonnegative")
-    result = yield _kalos._x13_estimated, (data, year, month, preset, error_months, frequency)
+    opts = _controls(control, len(data), frequency)
+    design = _prepare_design(data, year, month, frequency, 0, -1, td, user, td_test, opts)
+    error_months = -1 if opts else frequency
+    if forecast_error_months is not None:
+        error_months = _fixed_integer(forecast_error_months, "forecast_error_months", "x13_estimated")
+        if error_months < 0:
+            raise ValueError("x13_estimated forecast_error_months must be nonnegative")
+    args = (data, year, month, preset, error_months, frequency)
+    if opts:
+        result = yield _kalos._x13_estimated_controlled, (*args, opts)
+    else:
+        result = yield _kalos._x13_estimated, args
     result["template"] = preset
     result["fitted"] = result["status"] == "available"
     if result["fitted"]:
@@ -281,13 +295,18 @@ def x13_estimated(series, *, template="RSA0", start_year, start_month, frequency
         attach_x13_td(result, result["tables"], year, month, frequency, result.get("log", False))
         forecast_year, forecast_position = divmod(frequency * year + month - 1 + len(data), frequency)
         result["domain"] = dict(start_year=year, start_month=month, length=len(data))
-        first_residual = frequency * year + month - 1 + len(data) - len(result["residuals"]["tsres"])
-        residual_year, residual_position = divmod(first_residual, frequency)
-        result["residuals"].update(start_year=residual_year, start_month=residual_position + 1)
-        result["series_forecast_stdev_domain"] = dict(start_year=forecast_year, start_month=forecast_position + 1,
-                                                     length=len(result["series_forecast_stdev"]))
+        if "residuals" in result:
+            end = opts.get("estimation", (0, len(data)))[1]
+            first_residual = frequency * year + month - 1 + end - len(result["residuals"]["tsres"])
+            residual_year, residual_position = divmod(first_residual, frequency)
+            result["residuals"].update(start_year=residual_year, start_month=residual_position + 1)
+        if "series_forecast_stdev" in result:
+            result["series_forecast_stdev_domain"] = dict(start_year=forecast_year, start_month=forecast_position + 1,
+                                                         length=len(result["series_forecast_stdev"]))
         result["forecast_domain"] = dict(start_year=forecast_year, start_month=forecast_position + 1,
                                          length=len(result["forecast"]["series"]))
+        if design:
+            design.finish(result)
     return result
 
 
@@ -344,7 +363,7 @@ def x13_automatic(series, *, frequency=12, start_year=1970, start_period=1,
                   backcast=0, forecast=0,
                   use_calendar_detection=False, use_easter_detection=False,
                   automatic_trading_days=False, td_clustering=_TD_CLUSTERING_DEFAULT,
-                  use_user_variables=False,
+                  use_user_variables=False, td=None, user=None, td_test="None", control=None,
                   **overrides):
     """Run the automatic-spec X-13 preprocessing pipeline (stage Z, item 21-H).
 
@@ -396,9 +415,9 @@ def x13_automatic(series, *, frequency=12, start_year=1970, start_period=1,
     they extend the downstream composition only — estimation, the decision
     chain and the landing coefficients are horizon-invariant. The four forced
     decomposition modes are additive/multiplicative/log_additive/
-    pseudo_additive; regression inputs have no surface at all (user-variable
-    detection is deferred to 21-I), so nothing outside the delivered scope
-    can be requested through this entry.
+    pseudo_additive. Pass named regressors through ``td`` and ``user``.
+    The optional ``control`` mapping overrides the template settings.
+    Its estimation and detection spans are zero-based, half-open intervals.
 
     Boundary input policy (REVIEW-1; refusals are ``TypeError`` BEFORE the
     core call and nothing is ever truncated or coerced):
@@ -457,8 +476,7 @@ def x13_automatic(series, *, frequency=12, start_year=1970, start_period=1,
         raise TypeError(
             "unexpected x13_automatic specification keys: "
             + ", ".join(sorted(unknown))
-            + "; the automatic preprocessing takes no regression inputs "
-              "(user-variable detection is deferred to item 21-I)")
+            + "; pass named regressors through td or user (automatic user-variable detection is deferred)")
     # REVIEW-1: every slot is validated BEFORE any use — the per-month
     # seasonal default is allocated only for supported frequencies, and
     # no value reaches the request through int()/bool()/float() coercion.
@@ -531,7 +549,15 @@ def x13_automatic(series, *, frequency=12, start_year=1970, start_period=1,
         "td_clustering": td_clustering,
         "use_user_variables": use_user_variables,
     })
-    result = yield x13_automatic_fit, (request,)
+    opts = _controls(control, len(values), frequency)
+    design = _prepare_design(values, start_year, start_period, frequency, backcast, forecast,
+                             td, user, td_test, opts, tcrate=request["tcrate"])
+    if design and design.ntd:
+        request.update(automatic_trading_days=False, td_clustering=0)
+    if opts:
+        result = yield _kalos._x13_automatic_controlled, (request, opts)
+    else:
+        result = yield x13_automatic_fit, (request,)
     attach_x13_td(result, result.get("results"), start_year, start_period, frequency, result["fit"]["log"])
     if result["status"] == "available":
         first = frequency * start_year + start_period - 1
@@ -540,8 +566,11 @@ def x13_automatic(series, *, frequency=12, start_year=1970, start_period=1,
         year, period = divmod(first + len(values), frequency)
         result["forecast_domain"] = dict(start_year=year, start_period=period+1, length=result["effective_forecast"])
         if "residuals" in result:
-            year, period = divmod(first + len(values) - len(result["residuals"]["tsres"]), frequency)
+            end = opts.get("estimation", (0, len(values)))[1]
+            year, period = divmod(first + end - len(result["residuals"]["tsres"]), frequency)
             result["residuals"].update(start_year=year, start_period=period+1)
+        if design:
+            design.finish(result)
     result["sigma_policy"] = policy
     result["sigma_policy_provenance"] = (
         "legacy (default)" if sigma is None else f"{policy} (explicit)")
@@ -550,8 +579,8 @@ def x13_automatic(series, *, frequency=12, start_year=1970, start_period=1,
     return result
 
 
-def _seats_domain(series, spec, operation, *, allow_gaps=False):
-    data = _finite_vector(series, "series", operation, allow_gaps=allow_gaps)
+def _seats_domain(series, spec, operation, *, allow_gaps=False, allow_endpoint_gaps=False):
+    data = _finite_vector(series, "series", operation, allow_gaps=allow_gaps, allow_endpoint_gaps=allow_endpoint_gaps)
     for key in ("frequency", "start_year", "start_month", "forecast", "backcast"):
         spec[key] = _fixed_integer(spec[key], key, operation)
     frequency = spec["frequency"]
@@ -649,7 +678,7 @@ def seats_from_tramo(series, ssq, effective, estimated, *, frequency=12, start_y
 
 @_staged_fit
 def tramoseats_fit(series, *, template="RSA0", frequency=12, start_year=1990, start_month=1,
-                   forecast=-2, backcast=0):
+                   forecast=-2, backcast=0, td=None, user=None, td_test="None", control=None):
     """Fit RSA0 through RSA5 or RSAfull on monthly or quarterly observations.
 
     RSA0 fits the additive airline with a mean. RSA1 chooses the transformation
@@ -660,6 +689,8 @@ def tramoseats_fit(series, *, template="RSA0", frequency=12, start_year=1990, st
     Successful fits report the seasonal and irregular variance tests and
     their cross-correlation test under diagnostics["seats_wk"].
     Horizon counts are periods when nonnegative and years when negative.
+    Pass named td and user columns for joint regression. The control
+    mapping accepts model options and nested calendar and seats mappings.
     With frequency=4, start_month and series_forecast_domain["start_month"]
     use quarter numbers. Dated component rows use calendar months.
     """
@@ -672,11 +703,17 @@ def tramoseats_fit(series, *, template="RSA0", frequency=12, start_year=1990, st
     preset = presets[template.upper()]
     spec = dict(frequency=frequency, start_year=start_year, start_month=start_month,
                 forecast=forecast, backcast=backcast)
-    data = _seats_domain(series, spec, "tramoseats_fit", allow_gaps=True)
+    data = _seats_domain(series, spec, "tramoseats_fit", allow_gaps=True,
+                         allow_endpoint_gaps=_endpoint_flag(control))
     frequency = spec["frequency"]
     months = [count if count >= 0 else -frequency * count for count in (spec["backcast"], spec["forecast"])]
     args = (data, spec["start_year"], spec["start_month"], *months)
-    if preset == "RSA0":
+    opts = _controls(control, len(data), frequency, tramo=True)
+    design = _prepare_design(data, spec["start_year"], spec["start_month"], frequency,
+                             *months, td, user, td_test, opts, tramo=True)
+    if opts:
+        result = yield _kalos._tramoseats_controlled, (*args, frequency, preset, opts)
+    elif preset == "RSA0":
         result = yield _kalos._tramoseats_rsa0, (*args, frequency)
     else:
         result = yield _kalos._tramoseats_automatic, (*args, frequency, preset)
@@ -694,6 +731,8 @@ def tramoseats_fit(series, *, template="RSA0", frequency=12, start_year=1990, st
         for key, component in (("finalSA", "SeasonallyAdjusted"), ("finalTrend", "Trend"),
                                ("finalSeasonal", "Seasonal"), ("finalIrregular", "Irregular")):
             result[key] = observed[component].copy()
+        if design:
+            design.finish(result)
     return result
 
 def native_tramo_preprocess(series, template="TR1", **options):
@@ -778,6 +817,8 @@ __all__ += [
     "tramo_prepare_model",
     "tramo_differencing_decision",
     "native_tramo_preprocess",
+    "native_x13_structure",
+    "native_x13_refresh",
     "native_x13_fit",
     "native_x13_fit_automatic",
     "native_x13_estimated_fit",
@@ -794,4 +835,7 @@ def capabilities():
     info["td_tests"] = {"frequency": 12, "frequencies": (4, 12), "fields": ("td.ftest.sa", "td.ftest.i"),
                         "entry_point": "native_residual_trading_days_tests"}
     info["tramo_preprocessing"] = {"frequency": 12, "templates": ("TR1", "TR3", "TRfull")}
+    info["fit_controls"] = {"entry_points": ("x13_estimated", "x13_automatic", "tramoseats_fit"),
+                            "keywords": ("control", "td", "user", "td_test")}
+    info["x13_refresh"] = {"structure": "native_x13_structure", "entry_point": "native_x13_refresh"}
     return info

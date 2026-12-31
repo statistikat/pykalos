@@ -1,6 +1,11 @@
 #pragma once
 #include <pybind11/pybind11.h>
+#include <pybind11/stl.h>
+#include <algorithm>
+#include <map>
 #include <string>
+#include <variant>
+#include <vector>
 #include "kalos/x11_selection_pass.hpp"
 
 namespace pykalos_options {
@@ -69,5 +74,49 @@ inline kalos::X11MsrIterationPolicy msr_from_name(const std::string& value) {
     if (value == "jdplus") return kalos::X11MsrIterationPolicy::jdplus;
     if (value == "x11_five_year_cap") return kalos::X11MsrIterationPolicy::x11_five_year_cap;
     throw pybind11::value_error("unknown msr policy: " + value);
+}
+
+// Keep only explicitly supplied options for a subsequent structure refresh.
+// Batch jobs must own their inputs without retaining any Python objects.
+using X11Overrides = std::map<std::string, std::variant<bool, std::string, std::vector<int>>>;
+
+inline X11Overrides apply_x11_options(kalos::X11Options& options, const pybind11::dict& control) {
+    using namespace kalos;
+    X11Overrides echo;
+    for (auto key : {"seasonal_component", "exclude_forecasts"}) {
+        if (!control.contains(key)) continue;
+        const bool value = control[key].cast<bool>();
+        echo[key] = value;
+        if (std::string(key) == "seasonal_component") options.seasonal = value;
+        else options.exclude_forecasts = value;
+    }
+    if (control.contains("calendar_sigma")) {
+        const auto s = control["calendar_sigma"].cast<std::string>();
+        if (s == "none") options.calendar_sigma = X11CalendarSigma::none;
+        else if (s == "all") options.calendar_sigma = X11CalendarSigma::all;
+        else if (s == "select") options.calendar_sigma = X11CalendarSigma::select;
+        else if (s == "signif") options.calendar_sigma = X11CalendarSigma::signif;
+        else throw pybind11::value_error("unknown calendar_sigma policy: " + s);
+        echo["calendar_sigma"] = s;
+    }
+    if (control.contains("bias")) {
+        const auto s = control["bias"].cast<std::string>();
+        if (s == "ratio") options.bias = X11BiasCorrection::ratio;
+        else if (s == "legacy") options.bias = X11BiasCorrection::legacy;
+        else if (s == "smooth") options.bias = X11BiasCorrection::smooth;
+        else throw pybind11::value_error("unknown X-11 bias correction: " + s);
+        echo["bias"] = s;
+    }
+    if (control.contains("sigma_groups")) {
+        options.sigma_groups = control["sigma_groups"].cast<std::vector<int>>();
+        echo["sigma_groups"] = options.sigma_groups;
+        if (options.sigma_groups.empty() ||
+            std::any_of(options.sigma_groups.begin(), options.sigma_groups.end(),
+                        [](int i) { return i != 1 && i != 2; }))
+            throw pybind11::value_error("sigma_groups must contain only 1 and 2");
+    }
+    if ((options.calendar_sigma == X11CalendarSigma::select) != !options.sigma_groups.empty())
+        throw pybind11::value_error("sigma_groups and calendar_sigma='select' must be supplied together");
+    return echo;
 }
 }  // namespace pykalos_options

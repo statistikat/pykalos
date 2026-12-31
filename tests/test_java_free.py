@@ -50,6 +50,8 @@ def run_isolated():
         "test_x13_estimated.StockX13.test_public_rsa0_model_and_products",
         "test_x13_estimated.StockX13.test_public_rsa1_model_and_products",
         "test_x13_estimated.StockX13.test_public_rsa2c_model_and_products",
+        "test_external_regression.ExternalRegression.test_mixed_batch_owns_inputs_and_keeps_fixed_terms_out_of_covariance",
+        "test_refresh.Refresh.test_locked_monthly_model_and_calendar_position",
     ]
     tests = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=1).run(tests)

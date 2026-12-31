@@ -14,9 +14,10 @@
 #include "kalos/parallel.hpp"
 #include "kalos/detail/lapack.hpp"
 #include "kalos/x13_automatic.hpp"
-#include "x11_options.hpp"
+#include "x13_controls.hpp"
 namespace py = pybind11;
 void bind_restricted_x13(py::module_& module);
+void bind_refresh(py::module_& module);
 void bind_preparation(py::module_& module);
 void bind_estimation(py::module_& module);
 void bind_seats(py::module_& module);
@@ -617,17 +618,138 @@ py::dict chain_entry_dict(const kalos::AutoDecisionRecord& e) {
     o["unitroots"] = maybe(e.unitroots, unitroots_dict);
     o["matest"] = maybe(e.matest, matest_dict);
     o["meanrule"] = maybe(e.meanrule, meanrule_dict);
+    if (e.atd || e.eas) {
+        using namespace pybind11::literals;
+        py::list scores;
+        const auto candidate = [&](const std::string& name, double aicc, bool selected) {
+            scores.append(py::dict("candidate"_a=name, "aicc"_a=aicc, "selected"_a=selected));
+        };
+        if (e.atd) {
+            for (int i = 0; i < 2; ++i)
+                candidate(e.atd->names.at(i), e.atd->arms[i].aicc, i == e.atd->best);
+        } else {
+            candidate("no Easter", e.eas->baseline.aicc, e.eas->best == -1);
+            for (std::size_t i = 0; i < e.eas->arms.size(); ++i)
+                candidate(e.eas->names.at(i), e.eas->arms[i].aicc, static_cast<int>(i) == e.eas->best);
+        }
+        o["calendar_scores"] = scores;
+    }
     py::list casc;
     for (const auto& c : e.cascade) casc.append(cascade_round_dict(c));
     o["cascade"] = casc;
     return o;
 }
 
-py::dict estimated_model_dict(const kalos::X13AutomaticFitResult& res) {
+void add_regression_terms(py::dict& out, const kalos::X13AutomaticFitResult& result) {
+    using namespace pybind11::literals;
+    std::vector<double> user;
+    for (std::size_t i = 0; i < result.regressors.size(); ++i) {
+        if (result.regressors[i].calendar_name.empty()) user.push_back(result.regressor_coefficients.at(i));
+    }
+    if (!user.empty()) out["regressor_coefficients"] = user;
+    if (result.auto_calendar && !result.auto_calendar->trading_day_columns.empty()) {
+        const auto& cal = *result.auto_calendar;
+        std::vector<double> beta;
+        for (std::size_t i = 0; i < cal.names.size(); ++i)
+            if (cal.names[i] == "td") beta.push_back(cal.coefficients.at(i));
+        out["external_td_coefficients"] = beta;
+    }
+    for (const auto& entry : result.chain) {
+        if (entry.atd && !entry.atd->names.empty() && entry.atd->names.back() == "user td") {
+            const auto& arms = entry.atd->arms;
+            out["external_td_selection"] = py::dict("selected"_a=out.contains("external_td_coefficients"),
+                                                     "aicc_gain"_a=arms[0].aicc - arms[1].aicc);
+        }
+    }
+}
+
+// Keep the full ordered vector of calendar coefficients for automatic
+// contrasts: several terms can be named "td". The stock templates also
+// expose the original scalar-by-name dictionary for compatibility.
+void add_calendar(py::dict& out, const kalos::X13AutomaticFitResult& result, bool estimated) {
+    using namespace pybind11::literals;
+    kalos::AutoCalendarLanding stock;
+    if (!result.auto_calendar && result.stock_calendar) {
+        const auto& c = *result.stock_calendar;
+        stock.names = c.names;
+        stock.coefficients = c.coefficients;
+        stock.easter_duration = c.selection.easter_duration;
+        stock.td_lp_column = c.selection.working_days && !result.log;
+        stock.preadjusted = c.selection.working_days && result.log;
+    }
+    const auto& c = result.auto_calendar ? *result.auto_calendar : stock;
+    struct Term { std::string name; double coefficient; bool fixed; };
+    std::vector<Term> columns;
+    for (std::size_t i = 0; i < result.regressors.size(); ++i) {
+        const auto& reg = result.regressors[i];
+        if (!reg.calendar_name.empty())
+            columns.push_back({reg.calendar_name, result.regressor_coefficients.at(i), reg.fixed.has_value()});
+    }
+    const bool specified = !columns.empty();
+    const bool all_fixed = specified &&
+        std::all_of(columns.begin(), columns.end(), [](const Term& term) { return term.fixed; });
+    for (std::size_t i = 0; i < c.names.size(); ++i) {
+        // Supplied weekday columns are reported separately under their own labels.
+        if (!c.trading_day_columns.empty() && c.names[i] == "td") continue;
+        columns.push_back({c.names[i], c.coefficients.at(i), false});
+    }
+    // Free specified columns precede selected variables in the covariance.
+    // Only reorder when the specified block consumes no covariance rows.
+    if (all_fixed) {
+        const auto rank = [](const Term& t) { return t.name == "td" ? 0 : t.name == "lp" ? 1 : 2; };
+        std::stable_sort(columns.begin(), columns.end(),
+                         [&](const Term& a, const Term& b) { return rank(a) < rank(b); });
+    }
+    std::vector<std::string> terms;
+    std::vector<double> beta;
+    std::vector<bool> fixed;
+    for (const auto& t : columns) {
+        terms.push_back(t.name);
+        beta.push_back(t.coefficient);
+        fixed.push_back(t.fixed);
+    }
+    if (specified) {
+        out["calendar"] = py::dict("terms"_a=terms, "coefficients"_a=beta, "fixed"_a=fixed);
+        return;
+    }
+    out["selected_calendar"] = py::dict("terms"_a=terms, "coefficients"_a=beta,
+        "clustering"_a=c.td_clustering, "leap_column"_a=c.td_lp_column, "leap_adjust"_a=c.preadjusted,
+        "easter_duration"_a=c.easter_duration, "julian_easter"_a=c.julian_easter,
+        "length_of_period"_a=c.length_of_period, "stock_day"_a=c.stock_day);
+    if (estimated && (result.auto_calendar || result.stock_calendar)) {
+        py::dict coefficients;
+        for (const auto& t : columns) coefficients[py::str(t.name)] = t.coefficient;
+        if (coefficients.size() == terms.size()) {
+            out["calendar"] = py::dict("working_days"_a=coefficients.contains("td"),
+                "easter_duration"_a=c.easter_duration, "coefficients"_a=coefficients);
+        } else {
+            out["calendar"] = py::dict("terms"_a=terms, "coefficients"_a=beta, "fixed"_a=fixed);
+        }
+    }
+}
+
+py::dict estimated_model_dict(const kalos::X13AutomaticFitResult& res, bool estimated,
+                              const X11Overrides& overrides) {
     using namespace kalos;
     using namespace pybind11::literals;
     py::dict o;
     o["status"] = res.status;
+    o["scope"] = estimated ? "stock_estimated_x13_fit" : "automatic_spec_x13_fit_only";
+    o["preprocessing"] = res.fit.preprocessing;
+    if (res.status == "available") {
+        const auto& f = res.fit;
+        o["frequency"] = f.frequency;
+        o["tcrate"] = res.monthly_tc_rate;
+        o["x11"] = py::dict("seasonal"_a=pykalos_records::convert_each(f.seasonal, seasonal_name),
+            "trend_length"_a=f.trend_length, "sigma"_a=sigma_name(f.sigma), "msr_policy"_a=msr_policy_name(f.msr_policy),
+            "lower_sigma"_a=f.lower_sigma, "upper_sigma"_a=f.upper_sigma, "mode"_a=mode_name(f.mode_effective),
+            "backcast"_a=f.backcast, "forecast"_a=f.forecast, "control"_a=overrides);
+        if (!f.preprocessing) {
+            o["log"] = res.log;
+            return o;
+        }
+        add_calendar(o, res, estimated);
+    }
     o["log"] = res.log; o["mean"] = res.mean;
     o["p"] = res.p; o["q"] = res.q; o["bp"] = res.bp; o["bq"] = res.bq;
     o["d"] = res.d; o["bd"] = res.bd;
@@ -639,6 +761,7 @@ py::dict estimated_model_dict(const kalos::X13AutomaticFitResult& res) {
         e["type"] = outlier_code(v.type);
         e["regeffect"] = v.regeffect;
         e["position"] = v.position;
+        e["autoout"] = v.automatic;
         e["coefficient"] = v.coefficient;
         e["column"] = v.column;
         vars.append(e);
@@ -650,7 +773,7 @@ py::dict estimated_model_dict(const kalos::X13AutomaticFitResult& res) {
     o["effective_observations"] = res.effective_observations;
     if (res.status == "available" && res.stock_likelihood) {
         const auto& fit = *res.stock_likelihood;
-        o["frequency"] = res.fit.frequency;
+        add_regression_terms(o, res);
         o["regression_covariance"] = pykalos_records::square_rows(fit.regression_covariance, fit.coefficients.size());
         if (res.mean) o["mean_coefficient"] = fit.coefficients.at(0);
         py::dict likelihood("log_likelihood"_a=res.log_likelihood, "ssq"_a=fit.residual_ssq,
@@ -678,9 +801,38 @@ void add_product_statistics(py::dict& out, const kalos::X13AutomaticFitResult& r
     out["effective_forecast"] = f.forecast;
 }
 
-py::dict automatic_result_dict(const kalos::X13AutomaticFitResult& res) {
+void add_x13_diagnostics(py::dict& out, const kalos::X13AutomaticFitResult& result,
+                         int error_months, bool stock) {
+    using namespace pybind11::literals;
+    if (result.status != "available" || !result.stock_likelihood) return;
+    const auto& f = result.fit;
+    const auto& likelihood = *result.stock_likelihood;
+    kalos::X13StockResidualDiagnostics diagnostics;
+    kalos::X13StockForecastErrors errors;
+    {
+        py::gil_scoped_release release;
+        diagnostics = stock ? kalos::x13_stock_residual_diagnostics(result)
+                            : kalos::x13_automatic_residual_diagnostics(result);
+        const int horizon = error_months == -1 ? f.forecast : error_months;
+        errors = stock ? kalos::x13_stock_forecast_errors(result, horizon)
+                       : kalos::x13_automatic_forecast_errors(result, horizon);
+    }
+    const auto& lb = diagnostics.ljung_box;
+    py::object normality = py::none();
+    if (diagnostics.normality) {
+        const auto& dh = *diagnostics.normality;
+        normality = py::dict("value"_a=dh.value, "pvalue"_a=dh.p, "df"_a=dh.df);
+    }
+    out["residuals"] = py::dict("tsres"_a=likelihood.full_residuals, "ser"_a=diagnostics.standard_error,
+                               "lb"_a=py::dict("value"_a=lb.value, "pvalue"_a=lb.p, "df"_a=lb.df, "lags"_a=(f.frequency == 4 ? 16 : 24)),
+                               "doornikhansen"_a=normality);
+    out["series_forecast_stdev"] = errors.standard_errors;
+    out["series_forecast_stdev_status"] = errors.status;
+}
+
+py::dict automatic_result_dict(const kalos::X13AutomaticFitResult& res, const X11Overrides& controls = {}) {
     using namespace kalos;
-    auto o = estimated_model_dict(res);
+    auto o = estimated_model_dict(res, false, controls);
     py::list chain;
     for (const auto& e : res.chain) chain.append(chain_entry_dict(e));
     o["chain"] = chain;
@@ -711,61 +863,22 @@ py::dict automatic_result_dict(const kalos::X13AutomaticFitResult& res) {
         for (auto key : {"results", "finals", "finalSA", "finalTrend", "finalIrregular", "preadjustment", "selection"})
             o[key] = tables[key];
     }
-    if (res.status == "available" && res.stock_likelihood) {
-        using namespace pybind11::literals;
-        auto diagnostic = kalos::x13_automatic_residual_diagnostics(res);
-        const auto& lb = diagnostic.ljung_box;
-        py::object dh = py::none();
-        if (diagnostic.normality) {
-            const auto& test = *diagnostic.normality;
-            dh = py::dict("value"_a=test.value, "pvalue"_a=test.p, "df"_a=test.df);
-        }
-        o["residuals"] = py::dict("tsres"_a=res.stock_likelihood->full_residuals, "ser"_a=diagnostic.standard_error,
-            "lb"_a=py::dict("value"_a=lb.value,"pvalue"_a=lb.p,"df"_a=lb.df,"lags"_a=(f.frequency==4 ? 16 : 24)),
-            "doornikhansen"_a=dh);
-        const auto errors = kalos::x13_automatic_forecast_errors(res, f.forecast);
-        o["series_forecast_stdev"] = errors.standard_errors;
-        o["series_forecast_stdev_status"] = errors.status;
-    }
+    add_x13_diagnostics(o, res, f.forecast, false);
     add_product_statistics(o, res);
     o["fit"] = fit;
     return o;
 }
 
-py::dict estimated_stock_dict(const kalos::X13AutomaticFitResult& result, int error_months) {
+py::dict estimated_stock_dict(const kalos::X13AutomaticFitResult& result, int error_months,
+                              const X11Overrides& controls = {}, bool controlled = false) {
     using namespace pybind11::literals;
-    auto out = estimated_model_dict(result);
+    auto out = estimated_model_dict(result, true, controls);
     const auto& f = result.fit;
     out["diagnostics"] = pykalos_diagnostics::seasonality(kalos::x13_si_seasonality(f));
     if (result.status != "available") return out;
     add_product_statistics(out, result);
-    if (result.stock_calendar) {
-        const auto& calendar = *result.stock_calendar;
-        py::dict coefficients;
-        for (std::size_t i = 0; i < calendar.names.size(); ++i)
-            coefficients[py::str(calendar.names[i])] = calendar.coefficients.at(i);
-        out["calendar"] = py::dict("working_days"_a=calendar.selection.working_days,
-            "easter_duration"_a=calendar.selection.easter_duration, "coefficients"_a=coefficients);
-    }
-    const auto& likelihood = result.stock_likelihood.value();
-    kalos::X13StockResidualDiagnostics diagnostics;
-    kalos::X13StockForecastErrors errors;
-    {
-        py::gil_scoped_release release;
-        diagnostics = kalos::x13_stock_residual_diagnostics(result);
-        errors = kalos::x13_stock_forecast_errors(result, error_months);
-    }
-    const auto& lb = diagnostics.ljung_box;
-    py::object normality = py::none();
-    if (diagnostics.normality) {
-        const auto& dh = *diagnostics.normality;
-        normality = py::dict("value"_a=dh.value, "pvalue"_a=dh.p, "df"_a=dh.df);
-    }
-    out["residuals"] = py::dict("tsres"_a=likelihood.full_residuals, "ser"_a=diagnostics.standard_error,
-                                "lb"_a=py::dict("value"_a=lb.value, "pvalue"_a=lb.p, "df"_a=lb.df, "lags"_a=(f.frequency == 4 ? 16 : 24)),
-                                "doornikhansen"_a=normality);
-    out["series_forecast_stdev"] = errors.standard_errors;
-    out["series_forecast_stdev_status"] = errors.status;
+    if (controlled) out["chain"] = pykalos_records::convert_each(result.chain, chain_entry_dict);
+    add_x13_diagnostics(out, result, error_months, !controlled);
     auto tables = x13_fit_tables(f);
     for (auto key : {"results", "finals", "preadjustment", "selection"}) out[key] = tables[key];
     out["mode"] = mode_name(f.mode_effective);
@@ -802,6 +915,7 @@ PYBIND11_MODULE(_kalos, m) {
     bind_seats(m);
     bind_tramo_preprocessing(m);
     bind_restricted_x13(m);
+    bind_refresh(m);
     m.def("core_version", [] {
         py::dict result;
         result["version"] = kalos::version;
@@ -844,7 +958,8 @@ PYBIND11_MODULE(_kalos, m) {
         result["estimated_x13"] = py::dict("entry_point"_a="pykalos.x13_estimated",
             "templates"_a=py::make_tuple("RSA0", "RSA1", "RSA2c"), "quarterly_templates"_a=py::make_tuple("RSA0", "RSA1", "RSA2c"),
             "qualified_frequencies"_a=fit_frequencies, "frequency"_a=12, "forecast_months"_a=12,
-            "series_forecast_stdev"_a=true, "residuals"_a=py::make_tuple("tsres", "ser", "lb", "doornikhansen"));
+            "series_forecast_stdev"_a=true, "residuals"_a=py::make_tuple("tsres", "ser", "lb", "doornikhansen"),
+            "controls"_a=true, "external_regression"_a=true, "refresh"_a=true);
         py::dict rsa0("modes"_a=py::make_tuple("additive"), "series_forecast_stdev"_a=true,
                       "residuals"_a=py::make_tuple("tsres", "ser", "lb", "doornikhansen"));
         py::dict rsa1("modes"_a=py::make_tuple("additive", "multiplicative"), "series_forecast_stdev"_a=true,
@@ -869,6 +984,7 @@ PYBIND11_MODULE(_kalos, m) {
             "by_template"_a=py::dict("RSA0"_a=rsa0, "RSA1"_a=rsa1, "RSA2"_a=with_calendar(rsa1, working),
                 "RSA3"_a=rsa3, "RSA4"_a=with_calendar(rsa3, working), "RSA5"_a=with_calendar(rsa3, trading),
                 "RSAfull"_a=with_calendar(rsa3, full)),
+            "controls"_a=true, "external_regression"_a=true,
             "approximation_retry"_a=true, "approximation_policy"_a="monthly_airline_legacy",
             "series_forecast_stdev"_a=true, "residuals"_a=true,
             "residual_ljung_box"_a=true, "residual_doornik_hansen"_a=true);
@@ -885,6 +1001,9 @@ PYBIND11_MODULE(_kalos, m) {
         automatic["frequency"] = 12;
         automatic["horizon_envelope"] = "nonnegative period counts or negative annual counts (one year per unit); combined extended length must fit the core index range (21-H.4)";
         automatic["full_span_outliers_only"] = false;
+        automatic["controls"] = true;
+        automatic["external_regression"] = true;
+        automatic["refresh"] = true;
         automatic["transform_function"] = "auto";
         automatic["modes"] = py::make_tuple("additive", "multiplicative", "log_additive", "pseudo_additive");
         automatic["estimation_solver"] = "pinned_levenberg_marquardt";  // landing and final estimates
@@ -893,15 +1012,8 @@ PYBIND11_MODULE(_kalos, m) {
         solvers["differencing_and_initial_arma"] = "pinned_levenberg_marquardt";
         solvers["transform_and_outlier_requests"] = "bfgs";
         automatic["estimation_solver_by_stage"] = solvers;
-        // 21-I stages 1-2 (cores ec3f3a6 and f038e0e) narrowed the refusal
-        // gate: the calendar and user-variable flags still refuse verbatim;
-        // automatic_trading_days runs the core's pinned ATD machine and
-        // use_easter_detection runs the core's pinned EasterDetectionModule
-        // battery. Stage 3 slice 2 (option C, maintainer ruling 2026-11-28)
-        // promotes the ONE td_clustering ordinal through this boundary as
-        // request data (0 = td2 the rsa4 shape, default; 8 = td7 the rsa5c
-        // shape); td_estimation_eps and every easter_* option stay at their
-        // core defaults, unpromoted.
+        // The raw flags for generic detection remain unsupported. Explicit
+        // external designs enter through the controlled routes instead.
         automatic["deferred"] = py::make_tuple("calendar", "user_variables");
         automatic["refusals"] = "verbatim unsupported:/failed: statuses from the core; never a silent fallback to the restricted fit";
         automatic["entry_points"] = "pykalos.x13_automatic(), _kalos.x13_automatic_fit()";
@@ -943,6 +1055,30 @@ PYBIND11_MODULE(_kalos, m) {
         }, [error_months](const auto& result) { return estimated_stock_dict(result, error_months); });
     }, py::arg("series"), py::arg("year"), py::arg("month"), py::arg("preset"), py::arg("error_months"),
        py::arg("frequency"), py::arg("defer") = false);
+    // Keep unmodified templates on the specialized stock path above. As in
+    // rkalos, a controlled template uses the general X-13 engine and its
+    // residual and forecast-uncertainty calculations.
+    m.def("_x13_estimated_controlled", [](const std::vector<double>& series, int year, int month,
+                                         const std::string& preset, int error_months, int frequency,
+                                         const py::dict& control, bool defer) {
+        if (preset != "RSA0" && preset != "RSA1" && preset != "RSA2c")
+            throw py::value_error("unknown stock X-13 template");
+        auto request = kalos::x13_estimated_request(series, year, month, frequency, preset != "RSA0", preset == "RSA2c");
+        auto options = apply_x13_controls(request, control);
+        return pykalos_batch::submit(defer,
+            [request = std::move(request)] { return kalos::x13_automatic_fit(request); },
+            [error_months, options = std::move(options)](const auto& result) {
+                return estimated_stock_dict(result, error_months, options, true);
+            });
+    }, py::arg("series"), py::arg("year"), py::arg("month"), py::arg("preset"), py::arg("error_months"),
+       py::arg("frequency"), py::arg("control"), py::arg("defer") = false);
+    m.def("_x13_automatic_controlled", [](const py::dict& spec, const py::dict& control, bool defer) {
+        auto request = build_request(spec);
+        auto options = apply_x13_controls(request, control);
+        return pykalos_batch::submit(defer,
+            [request = std::move(request)] { return kalos::x13_automatic_fit(request); },
+            [options = std::move(options)](const auto& result) { return automatic_result_dict(result, options); });
+    }, py::arg("request"), py::arg("control"), py::arg("defer") = false);
     m.def("x13_automatic_fit", [](py::dict spec, bool defer) {
         // The raw, explicit automatic-spec entry. Every module scalar is
         // required request data here (the core promotes nothing); the sigma
