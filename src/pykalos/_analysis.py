@@ -3,7 +3,7 @@ import math
 from collections.abc import Mapping
 from . import _kalos
 from ._preparation import prepare_series, prepare_regression, _ordered
-from ._validation import _finite_number, _finite_vector, _fixed_integer
+from ._validation import _finite_number, _finite_vector, _fixed_integer, _ordered_vector
 
 _BLOCKS = ("ar", "ma", "seasonal_ar", "seasonal_ma")
 
@@ -42,11 +42,11 @@ def arma_parameter_map(ar=(), ma=(), seasonal_ar=(), seasonal_ma=(), *, initial=
         raise ValueError("unknown initial parameter block")
     starts, flags = [], []
     for name, block in zip(_BLOCKS, (ar, ma, seasonal_ar, seasonal_ma)):
-        values = list(block)
+        values = _ordered_vector(block, name, "arma_parameter_map")
         fixed = [x is not None for x in values]
-        default = [0. if x is None else x for x in values]
-        start = [_finite_number(v, name, "arma_parameter_map") for v in initial.get(name, default)]
-        if len(start) != len(values) or any(f and v != x for f, v, x in zip(fixed, start, values)):
+        default = [0. if x is None else _finite_number(x, name, "arma_parameter_map") for x in values]
+        start = _finite_vector(initial[name], name, "arma_parameter_map") if name in initial else default
+        if len(start) != len(values) or any(f and v != x for f, v, x in zip(fixed, start, default)):
             raise ValueError(f"initial {name} must match the block length and fixed values")
         starts.append(start)
         flags.append(fixed)
@@ -92,7 +92,7 @@ def arma_objective_setup(series, *, ar=(), ma=(), seasonal_ar=(), seasonal_ma=()
 
 
 def _likelihood(series, variance, options, kernel):
-    blocks = [[_finite_number(x, name, "likelihood") for x in options.pop(name, ())] for name in _BLOCKS]
+    blocks = [_finite_vector(options.pop(name, ()), name, "likelihood") for name in _BLOCKS]
     tolerance = _finite_number(options.pop("rank_tolerance", 1e-10), "rank_tolerance", "likelihood")
     problem = prepare_inputs(series, **options)
     problem["rank_tolerance"] = tolerance

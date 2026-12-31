@@ -130,8 +130,8 @@ def _request_span(value, name):
             _request_int(endpoints[1], f"{name}[1]"))
 
 
-def _request_series(values, name, operation="x13_automatic", *, allow_boolean=True, allow_missing=False):
-    """Owned list of floats, or an explicit refusal; never text/binary/matrix."""
+def _ordered_vector(values, name, operation):
+    """Materialize an ordered, one-dimensional input before interpreting its elements."""
     if isinstance(values, _TEXT_TYPES):
         raise TypeError(
             f"{operation}: {name} must be a one-dimensional sequence of "
@@ -159,11 +159,16 @@ def _request_series(values, name, operation="x13_automatic", *, allow_boolean=Tr
                 f"of numbers, got an array with ndim={ndim}; multivariate "
                 f"input is refused")
     try:
-        items = list(values)
+        return list(values)
     except TypeError as exc:
         raise TypeError(
             f"{operation}: {name} must be an iterable of numbers or a "
             f"1-D array, got the non-iterable {_type_name(values)}") from exc
+
+
+def _request_series(values, name, operation="x13_automatic", *, allow_boolean=True, allow_missing=False):
+    """Owned list of floats, or an explicit refusal; never text/binary/matrix."""
+    items = _ordered_vector(values, name, operation)
     out = []
     for i, v in enumerate(items):
         if allow_missing and (v is None or _is_numpy_masked(v)):
@@ -207,7 +212,7 @@ def _finite_number(value, field, operation):
 
 
 def _finite_vector(values, field, operation, *, allow_gaps=False):
-    if hasattr(values, "__len__") and len(values) >= 2**31:
+    if getattr(values, "ndim", 1) == 1 and hasattr(values, "__len__") and len(values) >= 2**31:
         raise ValueError(f"{operation}: {field} exceeds the native index range")
     result = _request_series(values, field, operation, allow_boolean=False)
     if allow_gaps and result:

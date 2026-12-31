@@ -81,11 +81,14 @@ bool is_text(py::handle obj) {
         || PyByteArray_Check(obj.ptr());
 }
 
-bool is_complex(py::handle value) {
-    if (PyComplex_Check(value.ptr())) return true;
+bool has_dtype_kind(py::handle value, const char* kind) {
     if (PyFloat_Check(value.ptr()) || PyLong_Check(value.ptr())) return false;
     const auto dtype = py::getattr(value, "dtype", py::none());
-    return py::str(py::getattr(dtype, "kind", py::none())).equal(py::str("c"));
+    return py::str(py::getattr(dtype, "kind", py::none())).equal(py::str(kind));
+}
+
+bool is_complex(py::handle value) {
+    return PyComplex_Check(value.ptr()) || has_dtype_kind(value, "c");
 }
 
 std::vector<double> real_coefficients(py::handle values) {
@@ -237,6 +240,9 @@ std::vector<double> req_series(const py::dict& d, const char* key) {
                              + type_name(v));
     std::vector<double> out;
     for (py::handle item : py::reinterpret_borrow<py::iterable>(v)) {
+        // Python bool implements __index__. NumPy's scalar has kind 'b'.
+        if (PyBool_Check(item.ptr()) || has_dtype_kind(item, "b"))
+            throw py::type_error("x13_automatic series values must be real numbers; boolean values are refused");
         if (is_complex(item)) throw py::type_error("x13_automatic series values must be real");
         if (is_text(item))
             throw py::type_error(std::string("x13_automatic request field '") + key

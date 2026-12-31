@@ -34,7 +34,11 @@ domain's `start_month` field use quarter numbers 1 to 4. In the `initial`,
 month of that quarter. A forecast starting in Q2 therefore has 2 in
 `series_forecast_domain` and 4 in the corresponding component row.
 
-Pass ordinary Python sequences. Supply the calendar explicitly with one-based months
+Pass real observations in calendar order. Boolean observations are invalid.
+For ARMA coefficient blocks and starting values, supply one-dimensional arrays
+or ordered iterables in lag order. For example, use `ma=[0.7]` for one fixed
+moving-average coefficient. Mappings, sets and binary data are rejected.
+Supply the calendar explicitly with one-based months
 or quarters. Row positions in the returned dictionaries are zero-based. A filtered
 series can carry separate `values` and `missing` arrays.
 

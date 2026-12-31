@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- ARMA coefficient blocks and starting values now reject mappings, sets
+  and binary input before interpreting values by lag. Automatic X-13
+  rejects Boolean observations in both product and raw requests.
 - TRAMO model preparation and X-11 stages now reject unordered or
   non-real observations before fitting or filtering. Missing entries retain
   their calendar positions.

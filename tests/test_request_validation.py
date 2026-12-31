@@ -244,6 +244,19 @@ class SeriesTest(unittest.TestCase):
             pykalos.x13_automatic({i: float(i) for i in range(120)})
         self.assertIn("mapping", str(ctx.exception))
 
+    def test_boolean_observations_refused_in_product_and_raw_requests(self):
+        flags = [True, False]
+        if HAS_NUMPY:
+            flags.append(np.bool_(True))
+        for flag in flags:
+            values = list(QUICK["values"])
+            values[3] = flag
+            with self.subTest(flag=type(flag)):
+                with self.assertRaisesRegex(TypeError, "element 3.*boolean"):
+                    pykalos.x13_automatic(values)
+                with self.assertRaisesRegex(TypeError, "boolean"):
+                    pykalos.x13_automatic_fit(_raw_request(input=values))
+
     def test_ordered_iterables_still_accepted(self):
         # The core checks frequency only after the wrapper accepts the iterable.
         values = list(QUICK["values"])
