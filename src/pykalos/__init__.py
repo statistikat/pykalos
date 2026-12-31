@@ -424,11 +424,10 @@ def x13_automatic(series, *, frequency=12, start_year=1970, start_period=1,
     ``outlier_span``            ``None`` or EXACTLY two integer-slot values
                                 (a third endpoint is an error, never a
                                 silent drop; text refused).
-    ``series``                  an ordered iterable of real scalars or a
-                                1-D ndarray (any dtype float()-able per
-                                element). ``str``/``bytes``/bytearray/
-                                memoryview, mappings, sets, 0-D and >1-D
-                                arrays (multivariate) and text or
+    ``series``                  an ordered iterable or 1-D ndarray of
+                                real numbers. Booleans, text, bytes,
+                                bytearray, memoryview, mappings, sets,
+                                0-D and >1-D arrays (multivariate) and
                                 non-scalar elements refused. NaN/Inf
                                 elements stay the core's documented
                                 "complete finite series" status.
@@ -493,7 +492,7 @@ def x13_automatic(series, *, frequency=12, start_year=1970, start_period=1,
     lower_sigma = _request_float(lower_sigma, "lower_sigma")
     upper_sigma = _request_float(upper_sigma, "upper_sigma")
     outlier_span = _request_span(outlier_span, "outlier_span")
-    values = _request_series(series, "series")   # owned copy
+    values = _request_series(series, "series", allow_boolean=False)
     types = sorted({str(t).upper() for t in outlier_types})
     if outliers and not types:
         raise ValueError("outlier detection needs at least one outlier type")
