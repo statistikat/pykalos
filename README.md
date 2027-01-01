@@ -434,8 +434,11 @@ fit = pykalos.estimate_sarima_fixed(
 ```
 
 The other start names are `default`, `hannan_rissanen` and `multiple`.
-The `pinned_levenberg_marquardt` solver accepts the core's fully free block
-envelope. Control decisions, pass likelihoods, evaluation counts and the
+The `pinned_levenberg_marquardt` solver accepts free and partially fixed
+coefficient blocks. Kalos selects specialized Kalman whitening and QR
+updates automatically for eligible regression designs. These operations
+preserve the arithmetic order within each column and do not cache fit
+results. Control decisions, pass likelihoods, evaluation counts and the
 retained coefficients are available even when the optimizer reports a
 non-converged point.
 

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Updated Kalos to `aacaffd`. Monthly regressions with sparse seasonal
+  AR terms can skip zero lags during Kalman whitening. Wide designs use
+  less padding by rounding the last QR block to an even column count.
+  Each fit recomputes its estimates from the supplied data.
 - Fixed X-13 refresh for restricted estimation windows. Estimated and
   automatic fits now retain the original endpoints while adjusting the
   entire release. Full-sample fits continue to use all available data.
