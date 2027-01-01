@@ -77,6 +77,33 @@ def read_req(path):
 
 
 class EstimationControl(unittest.TestCase):
+    def test_sparse_monthly_filter_and_pivoted_qr_match_scalar_paths(self):
+        # AR(1) × SAR(1) with MA(2) × SMA(1) has 15 states and three
+        # nonzero AR lags. Fix those lags and estimate the first MA coefficient.
+        air = EVIDENCE / "x13-refusal-jvm-profiles" / "air.csv"
+        series = list(map(float, air.read_text().splitlines()[1:]))
+        blocks = dict(ar=dict(initial=[.25], fixed=[True]),
+                      seasonal_ar=dict(initial=[-.125], fixed=[True]),
+                      ma=dict(initial=[0., .125], fixed=[False, True]),
+                      seasonal_ma=dict(initial=[-.125], fixed=[True]))
+        control = dict(eps=1e-7, feps=1e-4, maximum_likelihood=True, unit_root_search=False,
+                       corrected_degrees_of_freedom=True, fast_derivatives=True,
+                       starting_point="zero", solver="pinned_levenberg_marquardt")
+
+        def fit(columns):
+            design = dict(columns=columns, coefficients=[0.] * len(columns), fixed=[False] * len(columns))
+            return pykalos.estimate_sarima_fixed(series, period=12, d=1, seasonal_d=1,
+                                                blocks=blocks, control=control, design=design)
+
+        # Appending zero columns preserves the rank and pivot order. Cross
+        # the four-column filter boundary and both packed QR limits (16–64).
+        for width, padded in ((3, 4), (15, 16), (23, 68)):
+            with self.subTest(width=width):
+                columns = [[float(i == 16 + 4*j) for i in range(len(series))] for j in range(width)]
+                reference = fit(columns)
+                self.assertTrue(reference["converged"])
+                self.assertEqual(fit(columns + [[0.] * len(series)] * (padded - width)), reference)
+
     def test_corpora(self):
         count = 0
         for name in ("estimation-control", "estimation-control-hr"):
