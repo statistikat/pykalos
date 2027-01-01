@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Fixed X-13 refresh for restricted estimation windows. Estimated and
+  automatic fits now retain the original endpoints while adjusting the
+  entire release. Full-sample fits continue to use all available data.
+- SEATS results now report the effective extraction model and distinguish
+  coefficient clipping, legacy approximation and added noise.
 - Fixed X-13 refresh for estimated and automatic models with partially
   or fully fixed SARIMA coefficients. Refresh retains the original
   restrictions and requires a refit if an older saved model lost them.

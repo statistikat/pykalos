@@ -61,7 +61,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: statistikat/rkalos
-          ref: b4aadf44e8c78f162df85194ed88f6bb3da3bea1
+          ref: 1971315a0f7c80b6f913a5376a2b25b906aa8a69
           path: rkalos
       - uses: r-lib/actions/setup-r@v2
         if: matrix.python == '3.12' && matrix.dependencies == 'minimal'
@@ -82,10 +82,10 @@ jobs:
           Rscript --vanilla tools/parity/reference.R "$RUNNER_TEMP/rkalos.json"
           "$RUNNER_TEMP/test-env/bin/python" tools/parity/compare.py --exact \
             --r-core-lock ../rkalos/core.lock.json "$RUNNER_TEMP/rkalos.json"
-          for suite in controls refresh; do
-            Rscript --vanilla "tools/parity/$suite.R" "$RUNNER_TEMP/$suite.json"
-            "$RUNNER_TEMP/test-env/bin/python" "tools/parity/$suite.py" "$RUNNER_TEMP/$suite.json"
-          done
+          Rscript --vanilla tools/parity/controls.R "$RUNNER_TEMP/controls.json"
+          "$RUNNER_TEMP/test-env/bin/python" tools/parity/controls.py "$RUNNER_TEMP/controls.json"
+          Rscript --vanilla tools/parity/refresh.R "$RUNNER_TEMP/refresh.json" --fixed
+          "$RUNNER_TEMP/test-env/bin/python" tools/parity/refresh.py "$RUNNER_TEMP/refresh.json" --fixed
       - if: matrix.dependencies == 'numpy'
         name: Test NumPy interoperability and input validation
         run: |

@@ -1,6 +1,7 @@
 """Re-estimate an X-13 release with the original selected model."""
 from collections.abc import Mapping
 from copy import deepcopy
+from math import isnan
 
 from . import _kalos
 from ._validation import _finite_number, _finite_vector, _fixed_integer, _ordered_vector, _request_flag
@@ -12,6 +13,34 @@ _REFRESH = "native_x13_refresh"
 
 def _integer(value, name):
     return _fixed_integer(value, name, _STRUCTURE)
+
+
+def _save_release(result, data, options):
+    """Keep the original estimation choices before replacing gaps with fitted levels."""
+    if "fixed_coefficients" in options:
+        result["fixed_coefficients"] = options["fixed_coefficients"]
+    if "estimation" in options and options["estimation"] != [0, len(data)]:
+        result["estimation"] = options["estimation"]
+    missing = sum(map(isnan, data))
+    if missing:
+        result["n_missing"] = missing
+    result["series"] = result["preadjustment"]["a1"].copy() if missing else data
+
+
+def _estimation_span(previous, orders):
+    n = len(previous["series"])
+    span = [_integer(i, "estimation") for i in
+            _ordered_vector(previous.get("estimation", [0, n]), "estimation", _STRUCTURE)]
+    if len(span) != 2 or not 0 <= span[0] < span[1] <= n:
+        raise ValueError("Invalid saved estimation span.")
+    # Older fits discarded restricted windows and the count of interpolated
+    # gaps. A reduced sample size alone cannot identify the original dates.
+    missing = _integer(previous.get("n_missing", 0), "n_missing")
+    effective = _integer(previous["likelihood"]["effective"], "effective")
+    lost = orders["d"] + previous["frequency"] * orders["bd"] + missing
+    if missing < 0 or span[1] - span[0] != effective + lost:
+        raise ValueError("Refit the original release to verify its estimation span.")
+    return span if span != [0, n] else None
 
 
 def _calendar(previous):
@@ -96,7 +125,8 @@ def native_x13_structure(previous):
     selected calendar, dated outliers and requested X-11 settings. When
     constrained, fixed_coefficients lists AR, MA, seasonal AR and seasonal
     MA values in order, with None for each free coefficient. Outlier
-    positions are zero-based. Automatic filters can select new lengths
+    positions are zero-based. A restricted estimation window appears as
+    estimation=[begin, end], with an exclusive end. Automatic filters can select new lengths
     during a refresh. Fits with external regressors, fixed calendar terms
     or non-stock calendar effects are outside the supported scope.
     """
@@ -127,6 +157,9 @@ def native_x13_structure(previous):
         fixed = _fixed_coefficients(previous, orders)
         if fixed:
             structure["fixed_coefficients"] = fixed
+        span = _estimation_span(previous, orders)
+        if span:
+            structure["estimation"] = span
         return structure
     except KeyError as exc:
         raise ValueError(f"Incomplete X-13 fit, missing {exc.args[0]}.") from exc
@@ -149,6 +182,8 @@ def native_x13_refresh(series, previous, *, start_year=None, start_period=None, 
     inherit the previous fit's calendar. Specify either start_period or its
     alias start_month, using the quarter number for quarterly observations.
 
+    A restricted estimation window keeps both original endpoints. A full
+    window grows with the release. X-11 always uses the complete series.
     Only free coefficients are re-estimated. Keep the selected fit as
     previous for each update until the next model selection.
     Return adjusted levels, their domain, constrained ARIMA coefficients

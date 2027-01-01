@@ -22,6 +22,7 @@ using Vector = std::vector<double>;
 
 struct LockedModel {
     std::array<int, 6> orders;
+    std::optional<std::array<int, 2>> estimation;
     std::vector<std::optional<double>> fixed_coefficients;
     bool log, mean, leap_column, leap_adjust;
     int clustering, easter, backcast, forecast, trend;
@@ -43,6 +44,8 @@ LockedModel read_model(const py::dict& spec) {
     std::size_t i = 0;
     for (const auto* key : {"p", "d", "q", "bp", "bd", "bq"})
         model.orders[i++] = orders[key].cast<int>();
+    if (spec.contains("estimation"))
+        model.estimation = spec["estimation"].cast<std::array<int, 2>>();
     if (spec.contains("fixed_coefficients"))
         model.fixed_coefficients = spec["fixed_coefficients"].cast<std::vector<std::optional<double>>>();
     model.log = spec["log"].cast<bool>();
@@ -82,7 +85,11 @@ RefreshResult estimate(const Vector& response, const X13PreadjustInput& pre,
     const auto [p, d, q, bp, bd, bq] = model.orders;
     for (int order : model.orders)
         if (order < 0 || order > 16) throw std::invalid_argument("Invalid SARIMA order.");
-    if (d > 2 || bd > 2 || static_cast<int>(response.size()) <= d + frequency * bd)
+    const auto [begin, end] = model.estimation.value_or(
+        std::array<int, 2>{0, static_cast<int>(response.size())});
+    if (begin < 0 || begin >= end || end > static_cast<int>(response.size()))
+        throw std::invalid_argument("Invalid locked estimation span.");
+    if (d > 2 || bd > 2 || end - begin <= d + frequency * bd)
         throw std::invalid_argument("Invalid differencing order for the refresh domain.");
     const auto& fixed = model.fixed_coefficients;
     const int ncoef = p + q + bp + bq;
@@ -91,7 +98,11 @@ RefreshResult estimate(const Vector& response, const X13PreadjustInput& pre,
     const int nfixed = static_cast<int>(std::count_if(fixed.begin(), fixed.end(),
         [](const auto& value) { return value.has_value(); }));
     const auto filter = detail::pinned_differencing_polynomial(frequency, d, bd);
-    auto y = detail::pinned_backfilter_apply(filter, response);
+    // Restrict levels and dated columns before differencing. The full
+    // preadjustment data are still needed for forecasting and X-11.
+    auto y = model.estimation
+        ? detail::pinned_backfilter_apply(filter, {response.begin() + begin, response.begin() + end})
+        : detail::pinned_backfilter_apply(filter, response);
     const int k = static_cast<int>(pre.variables.size()) + model.mean;
     if (static_cast<int>(y.size()) - k - (ncoef - nfixed) <= 1)
         throw std::invalid_argument("Insufficient degrees of freedom for the locked model.");
@@ -101,7 +112,7 @@ RefreshResult estimate(const Vector& response, const X13PreadjustInput& pre,
     if (model.mean) design.emplace_back(y.size(), 1.);
     for (const auto& variable : pre.variables) {
         const auto start = variable.columns.front().begin() + model.backcast;
-        design.push_back(detail::pinned_backfilter_apply(filter, {start, start + response.size()}));
+        design.push_back(detail::pinned_backfilter_apply(filter, {start + begin, start + end}));
     }
 
     RefreshResult result;

@@ -12,6 +12,74 @@ START = dict(start_year=1949, start_month=1)
 
 
 class Refresh(unittest.TestCase):
+    def test_restricted_estimation_on_replay_and_extension(self):
+        for fn, options in ((p.x13_estimated, START), (p.x13_automatic, dict(start_year=1949))):
+            for span, fixed in (([0, 120], None), ([48, 132], [-.5, None])):
+                with self.subTest(route=fn.__name__, span=span):
+                    control = dict(orders=(0, 1, 1, 0, 1, 1), estimation=span.copy())
+                    if fixed:
+                        control["fixed_coefficients"] = fixed
+                    fit = fn(AIR[:132], control=control, **options)
+                    control["estimation"].clear()
+                    saved = pickle.loads(pickle.dumps(fit))
+                    snapshot = p.native_x13_structure(saved)
+                    self.assertEqual(snapshot["estimation"], span)
+                    snapshot["estimation"].clear()
+                    replay = p.native_x13_refresh(AIR[:132], saved)
+                    update = p.native_x13_refresh(AIR, saved)
+                    self.assertEqual(update["structure"]["estimation"], span)
+                    self.assertEqual(update["arima"], replay["arima"])
+                    self.assertEqual(update["regression"], replay["regression"])
+                    self.assertEqual(len(update["adjusted"]), len(AIR))
+                    for i, key in enumerate(("ma", "sma")):
+                        self.assertAlmostEqual(replay["arima"][key][0], fit["coefficients"][2*i+1][0], delta=1e-5)
+                    if fixed:
+                        self.assertEqual(update["arima"]["ma"], [-.5])
+                    error = [abs(a-b) for a, b in zip(replay["adjusted"], fit["finalSA"], strict=True)]
+                    self.assertLess(max(error), 1e-5)
+
+    def test_restricted_quarterly_design_and_revisions(self):
+        series = [sum(AIR[i:i + 3]) for i in range(3, len(AIR), 3)]
+        date = dict(start_year=1949, start_month=2, frequency=4)
+        control = dict(estimation=(2, 42), mean=True, backcast=2, forecast=3,
+                       outliers=[dict(type="TC", position=19)])
+        fit = p.x13_estimated(series[:-4], control=control, **date)
+        update = p.native_x13_refresh(series, fit)
+        full = p.x13_estimated(series, control=control, **date)
+        self.assertEqual(update["structure"]["estimation"], [2, 42])
+        self.assertEqual(update["domain"]["length"], len(series))
+        error = [abs(a-b) for a, b in zip(update["adjusted"], full["finalSA"], strict=True)]
+        self.assertLess(max(error), 1e-5)
+        for index in (1, 42, 30):
+            changed = series.copy()
+            changed[index] += 5
+            revised = p.native_x13_refresh(changed, fit)
+            self.assertNotEqual(update["adjusted"], revised["adjusted"])
+            for field in ("regression", "arima"):
+                self.assertEqual(update[field] == revised[field], index != 30)
+
+    def test_explicit_full_sample_grows_with_release(self):
+        full = p.x13_estimated(AIR[:132], control=dict(estimation=(0, 132)), **START)
+        self.assertNotIn("estimation", p.native_x13_structure(full))
+        updated = p.native_x13_refresh(AIR, full)
+        self.assertNotEqual(updated["arima"], p.native_x13_refresh(AIR[:132], full)["arima"])
+        self.assertEqual(updated, p.native_x13_refresh(AIR, p.x13_estimated(AIR[:132], **START)))
+
+    def test_missing_or_damaged_window_fails_closed(self):
+        data = AIR.copy()
+        data[19] = float("nan")
+        fit = p.x13_estimated(data, control=dict(estimation=(12, 132)), **START)
+        self.assertEqual(fit["n_missing"], 1)
+        self.assertEqual(p.native_x13_refresh(AIR, fit)["structure"]["estimation"], [12, 132])
+        for span in ([-1, 119], [132, 12], [12, 145], [12], [12, 131]):
+            with self.subTest(span=span), self.assertRaises(ValueError):
+                p.native_x13_structure(dict(fit, estimation=span))
+        for key in ("estimation", "n_missing"):
+            legacy = fit.copy()
+            del legacy[key]
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "Refit"):
+                p.native_x13_refresh(AIR, legacy)
+
     def test_fixed_airline_replay_and_extension_after_serialization(self):
         for fn, options in ((p.x13_estimated, START), (p.x13_automatic, dict(start_year=1949))):
             for fixed in ([-.5, -.5], [-.5, None], [None, -.5]):

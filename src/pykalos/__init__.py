@@ -1,11 +1,10 @@
 """Python bindings for Kalos seasonal adjustment, SARIMA inference and X-11 filters."""
-from math import isnan as _isnan
 
 from . import _kalos
 from ._batch import fit_batch, staged_fit as _staged_fit
 from ._controls import controls as _controls, endpoint_flag as _endpoint_flag
 from ._external import prepare_design as _prepare_design
-from ._refresh import native_x13_structure, native_x13_refresh
+from ._refresh import _save_release, native_x13_structure, native_x13_refresh
 from ._estimation import estimate_sarima_fixed
 from ._preparation import prepare_regression, prepare_series
 from ._validation import (
@@ -291,9 +290,7 @@ def x13_estimated(series, *, template="RSA0", start_year, start_month, frequency
     result["template"] = preset
     result["fitted"] = result["status"] == "available"
     if result["fitted"]:
-        if "fixed_coefficients" in opts:
-            result["fixed_coefficients"] = opts["fixed_coefficients"]
-        result["series"] = result["preadjustment"]["a1"].copy() if any(map(_isnan, data)) else data
+        _save_release(result, data, opts)
         attach_x13_td(result, result["tables"], year, month, frequency, result.get("log", False))
         forecast_year, forecast_position = divmod(frequency * year + month - 1 + len(data), frequency)
         result["domain"] = dict(start_year=year, start_month=month, length=len(data))
@@ -562,10 +559,8 @@ def x13_automatic(series, *, frequency=12, start_year=1970, start_period=1,
         result = yield x13_automatic_fit, (request,)
     attach_x13_td(result, result.get("results"), start_year, start_period, frequency, result["fit"]["log"])
     if result["status"] == "available":
-        if "fixed_coefficients" in opts:
-            result["fixed_coefficients"] = opts["fixed_coefficients"]
+        _save_release(result, values, opts)
         first = frequency * start_year + start_period - 1
-        result["series"] = result["preadjustment"]["a1"].copy() if any(map(_isnan, values)) else values
         result["domain"] = dict(start_year=start_year, start_period=start_period, frequency=frequency, length=len(values))
         year, period = divmod(first + len(values), frequency)
         result["forecast_domain"] = dict(start_year=year, start_period=period+1, length=result["effective_forecast"])
