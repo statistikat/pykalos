@@ -67,11 +67,35 @@ def _filters(previous, log):
     return x11
 
 
+def _fixed_coefficients(previous, orders):
+    # Older saved fits contain the number of free parameters but not their
+    # positions. Never guess which estimates were supplied by the caller.
+    n = sum(orders[key] for key in ("p", "q", "bp", "bq"))
+    estimated = _integer(previous["likelihood"]["estimated"], "estimated")
+    nfixed = n + 1 + len(previous["regression_covariance"]) - estimated
+    if "fixed_coefficients" not in previous:
+        if nfixed:
+            raise ValueError("Refit the original release to recover its fixed SARIMA coefficients.")
+        return []
+    values = _ordered_vector(previous["fixed_coefficients"], "fixed_coefficients", _STRUCTURE)
+    if len(values) != n or sum(v is not None for v in values) != nfixed:
+        raise ValueError("Inconsistent fixed SARIMA coefficient count.")
+    fitted = [v for block in previous["coefficients"] for v in block]
+    for i, value in enumerate(values):
+        if value is not None:
+            values[i] = _finite_number(value, "fixed_coefficients", _STRUCTURE)
+            if len(fitted) != n or fitted[i] != values[i]:
+                raise ValueError("The fixed SARIMA coefficients disagree with the fitted model.")
+    return values if nfixed else []
+
+
 def native_x13_structure(previous):
-    """Extract the coefficient-free structure of a successful stock X-13 fit.
+    """Extract the structure and constraints of a successful stock X-13 fit.
 
     The snapshot retains SARIMA orders, transformation, drift decision,
-    selected calendar, dated outliers and requested X-11 settings. Outlier
+    selected calendar, dated outliers and requested X-11 settings. When
+    constrained, fixed_coefficients lists AR, MA, seasonal AR and seasonal
+    MA values in order, with None for each free coefficient. Outlier
     positions are zero-based. Automatic filters can select new lengths
     during a refresh. Fits with external regressors, fixed calendar terms
     or non-stock calendar effects are outside the supported scope.
@@ -96,10 +120,14 @@ def native_x13_structure(previous):
                 any(t not in range(4) for t in types) or
                 any(not 0 <= i < len(previous["series"]) for i in positions)):
             raise ValueError("Invalid locked outlier type or position.")
-        return dict(orders=orders, log=log, mean=mean, calendar=calendar, outliers=names,
-                    types=types, positions=positions,
-                    tcrate=_finite_number(previous["tcrate"], "tcrate", _STRUCTURE),
-                    x11=_filters(previous, log))
+        structure = dict(orders=orders, log=log, mean=mean, calendar=calendar, outliers=names,
+                         types=types, positions=positions,
+                         tcrate=_finite_number(previous["tcrate"], "tcrate", _STRUCTURE),
+                         x11=_filters(previous, log))
+        fixed = _fixed_coefficients(previous, orders)
+        if fixed:
+            structure["fixed_coefficients"] = fixed
+        return structure
     except KeyError as exc:
         raise ValueError(f"Incomplete X-13 fit, missing {exc.args[0]}.") from exc
 
@@ -121,7 +149,9 @@ def native_x13_refresh(series, previous, *, start_year=None, start_period=None, 
     inherit the previous fit's calendar. Specify either start_period or its
     alias start_month, using the quarter number for quarterly observations.
 
-    Return adjusted levels, their domain, re-estimated ARIMA coefficients
+    Only free coefficients are re-estimated. Keep the selected fit as
+    previous for each update until the next model selection.
+    Return adjusted levels, their domain, constrained ARIMA coefficients
     in the all-plus polynomial convention, named regression coefficients
     and the retained structure. Re-estimation uses a fixed design, so replay
     on unchanged data can differ slightly from initial model selection.

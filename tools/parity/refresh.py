@@ -1,13 +1,13 @@
 """Compare all locked-model outputs with fresh rkalos references on the same provider."""
+import argparse
 import json
-import sys
 from pathlib import Path
 
 import pykalos
 from compare import check
 
 
-def main(path):
+def main(path, *, fixed=False):
     reference = json.loads(Path(path).read_text())
     if reference["core"]["commit"] != pykalos.core_version()["commit"]:
         raise ValueError("The reference and Python build must use the same Kalos revision")
@@ -20,6 +20,10 @@ def main(path):
                  for label in ("monthly", "quarterly") for route in ("estimated", "automatic")
                  for rate in (5, 9) for release in ("replay", "revise", "extend")}
     required.update(overrides)
+    if fixed:
+        required.update(f"fixed_{route}_{restriction}_{release}"
+                        for route in ("estimated", "automatic")
+                        for restriction in ("both", "first") for release in ("replay", "extend"))
     if cases.keys() != required:
         raise ValueError(f"Unexpected refresh cases {cases.keys() ^ required}")
     total = 0
@@ -32,6 +36,9 @@ def main(path):
         # including the positions returned in the snapshot, start at 0.
         for outlier in args.get("control", {}).get("outliers", []):
             outlier["position"] -= 1
+        if name.startswith("fixed_"):
+            values = args["control"]["fixed_coefficients"]
+            args["control"]["fixed_coefficients"] = [None if v == "NA" else v for v in values]
         if "template" in args:
             fit = pykalos.native_x13_estimated_fit(case["previous"], frequency=frequency,
                 start_year=domain["start_year"], start_month=domain["start_period"], **args)
@@ -47,6 +54,13 @@ def main(path):
         refresh = pykalos.native_x13_refresh(case["series"], fit)
         if refresh["structure"] != snapshot:
             raise ValueError(f"{name} changed the selected structure")
+        if name.startswith("fixed_"):
+            requested = [-.5, -.5 if "_both_" in name else None]
+            if snapshot.get("fixed_coefficients") != requested:
+                raise ValueError(f"{name} lost the coefficient restrictions")
+            for key, value in zip(("ma", "sma"), requested):
+                if value is not None and refresh["arima"][key] != [value]:
+                    raise ValueError(f"{name} changed the fixed {key} coefficient")
         if expected["regression"] == []:
             expected["regression"] = {}
         matched = check(expected, refresh, name, exact=True)
@@ -56,4 +70,7 @@ def main(path):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("path")
+    parser.add_argument("--fixed", action="store_true", help="Require all eight constrained-model cases")
+    main(**vars(parser.parse_args()))

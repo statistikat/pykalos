@@ -7,9 +7,11 @@
 #include <kalos/x13_automatic.hpp>
 #include <kalos/x13_estimated_calendar.hpp>
 #include <pybind11/stl.h>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
@@ -20,6 +22,7 @@ using Vector = std::vector<double>;
 
 struct LockedModel {
     std::array<int, 6> orders;
+    std::vector<std::optional<double>> fixed_coefficients;
     bool log, mean, leap_column, leap_adjust;
     int clustering, easter, backcast, forecast, trend;
     double tcrate, lower, upper;
@@ -40,6 +43,8 @@ LockedModel read_model(const py::dict& spec) {
     std::size_t i = 0;
     for (const auto* key : {"p", "d", "q", "bp", "bd", "bq"})
         model.orders[i++] = orders[key].cast<int>();
+    if (spec.contains("fixed_coefficients"))
+        model.fixed_coefficients = spec["fixed_coefficients"].cast<std::vector<std::optional<double>>>();
     model.log = spec["log"].cast<bool>();
     model.mean = spec["mean"].cast<bool>();
     model.tcrate = spec["tcrate"].cast<double>();
@@ -79,10 +84,16 @@ RefreshResult estimate(const Vector& response, const X13PreadjustInput& pre,
         if (order < 0 || order > 16) throw std::invalid_argument("Invalid SARIMA order.");
     if (d > 2 || bd > 2 || static_cast<int>(response.size()) <= d + frequency * bd)
         throw std::invalid_argument("Invalid differencing order for the refresh domain.");
+    const auto& fixed = model.fixed_coefficients;
+    const int ncoef = p + q + bp + bq;
+    if (!fixed.empty() && fixed.size() != static_cast<std::size_t>(ncoef))
+        throw std::invalid_argument("Invalid number of fixed SARIMA coefficients.");
+    const int nfixed = static_cast<int>(std::count_if(fixed.begin(), fixed.end(),
+        [](const auto& value) { return value.has_value(); }));
     const auto filter = detail::pinned_differencing_polynomial(frequency, d, bd);
     auto y = detail::pinned_backfilter_apply(filter, response);
     const int k = static_cast<int>(pre.variables.size()) + model.mean;
-    if (static_cast<int>(y.size()) - k - p - bp - q - bq <= 1)
+    if (static_cast<int>(y.size()) - k - (ncoef - nfixed) <= 1)
         throw std::invalid_argument("Insufficient degrees of freedom for the locked model.");
     std::vector<Vector> design;
     // A mean on the differenced series is a column of ones. It is not
@@ -94,7 +105,7 @@ RefreshResult estimate(const Vector& response, const X13PreadjustInput& pre,
     }
 
     RefreshResult result;
-    if (p + q + bp + bq) {
+    if (ncoef) {
         SarimaEstimationRequest request{};
         request.period = frequency;
         request.spec_d = d;
@@ -107,17 +118,30 @@ RefreshResult estimate(const Vector& response, const X13PreadjustInput& pre,
         for (const auto& column : design)
             request.design.values.insert(request.design.values.end(), column.begin(), column.end());
         const std::array<int, 4> sizes{p, q, bp, bq};
+        std::size_t offset = 0;
         for (std::size_t j = 0; j < sizes.size(); ++j) {
-            request.blocks[j].initial.resize(sizes[j]);
-            request.blocks[j].fixed.resize(sizes[j]);
+            auto& block = request.blocks[j];
+            block.initial.resize(sizes[j]);
+            block.fixed.resize(sizes[j]);
+            for (int i = 0; i < sizes[j]; ++i, ++offset) {
+                if (fixed.empty() || !fixed[offset]) continue;
+                const double value = *fixed[offset];
+                if (!std::isfinite(value)) throw std::invalid_argument("Invalid fixed SARIMA coefficient.");
+                // X-13 uses all-plus AR signs, unlike the estimator's physical parameters.
+                block.initial[i] = (j == 0 || j == 2) ? -value : value;
+                block.fixed[i] = 1;
+            }
         }
         request.control = {1e-7, 1e-4, true, false, true, true,
-            EstimationStartingPoint::Multiple, EstimationSolver::PinnedLevenbergMarquardt};
+            nfixed ? EstimationStartingPoint::Default : EstimationStartingPoint::Multiple,
+            EstimationSolver::PinnedLevenbergMarquardt};
         auto fit = estimate_sarima_fixed(request, [] {
             py::gil_scoped_acquire acquire;
             if (PyErr_CheckSignals() != 0) throw py::error_already_set();
         });
-        if (!fit.converged || !std::isfinite(fit.log_likelihood))
+        // With no free parameters the core evaluates the likelihood without optimizing.
+        const bool likelihood_only = nfixed == ncoef && fit.status == "likelihood_only";
+        if ((!fit.converged && !likelihood_only) || !std::isfinite(fit.log_likelihood))
             throw std::runtime_error("RegARIMA estimation failed: " + fit.status);
         result.blocks = std::move(fit.coefficients);
         // The forecasting and likelihood kernels use the all-plus AR polynomial.

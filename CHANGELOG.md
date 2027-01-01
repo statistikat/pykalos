@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed X-13 refresh for estimated and automatic models with partially
+  or fully fixed SARIMA coefficients. Refresh retains the original
+  restrictions and requires a refit if an older saved model lost them.
 - Estimated and automatic X-13 and TRAMO/SEATS now accept named trading-day
   and user regressors, model controls and fixed effects in scalar and
   batched fits. Results include inference for retained external columns.

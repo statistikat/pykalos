@@ -12,6 +12,55 @@ START = dict(start_year=1949, start_month=1)
 
 
 class Refresh(unittest.TestCase):
+    def test_fixed_airline_replay_and_extension_after_serialization(self):
+        for fn, options in ((p.x13_estimated, START), (p.x13_automatic, dict(start_year=1949))):
+            for fixed in ([-.5, -.5], [-.5, None], [None, -.5]):
+                with self.subTest(route=fn.__name__, fixed=fixed):
+                    control = dict(orders=(0, 1, 1, 0, 1, 1), fixed_coefficients=fixed)
+                    full = fn(AIR, control=control, **options)
+                    initial = fn(AIR[:132], control=control, **options)
+                    for fit in (full, initial):
+                        saved = pickle.loads(pickle.dumps(fit))
+                        snapshot = p.native_x13_structure(saved)
+                        self.assertEqual(snapshot["fixed_coefficients"], fixed)
+                        snapshot["fixed_coefficients"].clear()
+                        update = p.native_x13_refresh(AIR, saved)
+                        self.assertEqual(update["structure"]["fixed_coefficients"], fixed)
+                        for i, key in enumerate(("ma", "sma")):
+                            value = update["arima"][key][0]
+                            if fixed[i] is not None:
+                                self.assertEqual(value, fixed[i])
+                            else:
+                                self.assertNotEqual(value, initial["coefficients"][2*i+1][0])
+                                self.assertAlmostEqual(value, full["coefficients"][2*i+1][0], delta=1e-5)
+                        diff = [abs(a-b) for a, b in zip(update["adjusted"], full["finalSA"], strict=True)]
+                        self.assertLess(max(diff), 1e-5)
+
+    def test_fixed_ar_signs_zero_and_free_regressors(self):
+        control = dict(orders=(1, 1, 1, 1, 1, 1), fixed_coefficients=[-.1, .1, .2, 0.],
+                       mean=True, outliers=[dict(type="TC", position=19)])
+        request = dict(method="x13_estimated", series=AIR[:132], control=control, **START)
+        fit = p.fit_batch({"air": request})["air"]["value"]
+        replay = p.native_x13_refresh(AIR[:132], fit)
+        control["fixed_coefficients"].clear()
+        extension = p.native_x13_refresh(AIR, fit)
+        expected = dict(ar=[-.1], ma=[.1], sar=[.2], sma=[0.])
+        self.assertEqual(replay["arima"], expected)
+        self.assertEqual(extension["arima"], expected)
+        self.assertEqual(list(replay["regression"]), ["mean", "TC (1950-08-01)"])
+        self.assertNotEqual(extension["regression"], replay["regression"])
+
+    def test_missing_or_damaged_restrictions_fail_closed(self):
+        fit = p.x13_estimated(AIR, control=dict(fixed_coefficients=[-.5, None]), **START)
+        del fit["fixed_coefficients"]  # An older serialized fit lost the restriction.
+        with self.assertRaisesRegex(ValueError, "Refit"):
+            p.native_x13_refresh(AIR, fit)
+        for values in ([-.5], [None, None], [-.1, None], [float("nan"), None]):
+            with self.subTest(values=values), self.assertRaises(ValueError):
+                p.native_x13_structure(dict(fit, fixed_coefficients=values))
+        free = p.x13_estimated(AIR, control=dict(fixed_coefficients=[None, None]), **START)
+        self.assertNotIn("fixed_coefficients", p.native_x13_structure(free))
+
     def test_locked_monthly_model_and_calendar_position(self):
         fit = p.x13_estimated(AIR[:132], template="RSA2c", **START)
         structure = p.native_x13_structure(fit)

@@ -303,9 +303,30 @@ adjusted = updated["adjusted"]
 Supply the full revised series. The start and frequency must match, the
 observations must be finite and the new release must include the original
 span. Refresh keeps the selected orders, transformation, mean decision,
-calendar, dated outliers and requested X-11 settings. It re-estimates
-coefficients and returns `adjusted`, `arima`, `regression`, `structure` and
-`domain`. Automatic filter lengths can change.
+calendar, dated outliers, fixed SARIMA coefficients and requested X-11
+settings. It re-estimates the free coefficients and returns `adjusted`,
+`arima`, `regression`, `structure` and `domain`. Automatic filter lengths
+can change. Save the original fit and pass it as `previous` on each update
+until the next model selection. Neither the extracted structure nor a
+refresh result can serve as `previous`.
+
+For example, fix the ordinary MA coefficient and let the seasonal MA
+coefficient change as observations arrive.
+
+```python
+initial = pykalos.x13_estimated(
+    sales[:-12], template="RSA0", start_year=2000, start_month=1,
+    control={"orders": (0, 1, 1, 0, 1, 1), "fixed_coefficients": [-0.5, None]},
+)
+midyear = pykalos.native_x13_refresh(sales[:-6], initial)
+yearend = pykalos.native_x13_refresh(sales, initial)
+assert midyear["arima"]["ma"] == yearend["arima"]["ma"] == [-0.5]
+assert yearend["structure"]["fixed_coefficients"] == [-0.5, None]
+```
+
+The structure includes `fixed_coefficients` only when at least one
+coefficient is fixed. Zero fixes a coefficient at zero. Older constrained
+fits that lack the original restrictions require a new fit.
 
 Use a successful stock estimated or automatic X-13 fit. Older fits missing
 the selected calendar or requested filters need a fresh fit. Refresh
