@@ -81,4 +81,24 @@ for (label in c("monthly", "quarterly")) {
         }
     }
 }
-jsonlite::write_json(list(core = core_version(), cases = cases), commandArgs(TRUE)[1], digits = 17, auto_unbox = TRUE, na = "string")
+args <- commandArgs(TRUE)
+if (!length(args) || length(args) > 2L || (length(args) == 2L && args[2] != "--fixed"))
+    stop("Usage: Rscript refresh.R file.json [--fixed]")
+if (length(args) == 2L) {
+    for (route in c("estimated", "automatic")) {
+        template <- if (route == "estimated") "RSA0" else NULL
+        for (restriction in c("both", "first")) {
+            fixed <- c(-.5, if (restriction == "both") -.5 else NA_real_)
+            control <- list(orders = c(0L, 1L, 1L, 0L, 1L, 1L), fixed_coefficients = fixed)
+            for (release in c("replay", "extend")) {
+                name <- paste("fixed", route, restriction, release, sep = "_")
+                n <- if (release == "replay") length(a) else length(a) - 12L
+                entry <- pair(a, n, template, control = control)
+                if (!identical(entry$expected$structure$fixed_coefficients, fixed))
+                    stop("The rkalos reference lost the fixed coefficients. Rebuild rkalos before comparing.")
+                cases[[name]] <- entry
+            }
+        }
+    }
+}
+jsonlite::write_json(list(core = core_version(), cases = cases), args[1], digits = 17, auto_unbox = TRUE, na = "string")

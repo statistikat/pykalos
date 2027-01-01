@@ -97,3 +97,15 @@ quarterly effects decay by its cube per quarter. In the case names,
 `tc_monthly_estimated_5_revise` denotes a monthly estimated fit with
 a 0.5 override and revised history. Regenerate references with a build
 of rkalos that preserves the effective TC rate.
+
+With an rkalos build that preserves fixed SARIMA coefficients, add
+`--fixed` to both commands to run 48 cases. The eight additional cases
+replay and extend monthly estimated and automatic fits with the ordinary
+MA coefficient fixed and the seasonal MA coefficient either fixed or free.
+The checks compare each fixed value with the requested restriction as
+well as comparing all outputs across languages.
+
+```sh
+Rscript tools/parity/refresh.R /tmp/refresh-fixed.json --fixed
+python3 tools/parity/refresh.py /tmp/refresh-fixed.json --fixed
+```

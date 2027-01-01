@@ -291,6 +291,8 @@ def x13_estimated(series, *, template="RSA0", start_year, start_month, frequency
     result["template"] = preset
     result["fitted"] = result["status"] == "available"
     if result["fitted"]:
+        if "fixed_coefficients" in opts:
+            result["fixed_coefficients"] = opts["fixed_coefficients"]
         result["series"] = result["preadjustment"]["a1"].copy() if any(map(_isnan, data)) else data
         attach_x13_td(result, result["tables"], year, month, frequency, result.get("log", False))
         forecast_year, forecast_position = divmod(frequency * year + month - 1 + len(data), frequency)
@@ -560,6 +562,8 @@ def x13_automatic(series, *, frequency=12, start_year=1970, start_period=1,
         result = yield x13_automatic_fit, (request,)
     attach_x13_td(result, result.get("results"), start_year, start_period, frequency, result["fit"]["log"])
     if result["status"] == "available":
+        if "fixed_coefficients" in opts:
+            result["fixed_coefficients"] = opts["fixed_coefficients"]
         first = frequency * start_year + start_period - 1
         result["series"] = result["preadjustment"]["a1"].copy() if any(map(_isnan, values)) else values
         result["domain"] = dict(start_year=start_year, start_period=start_period, frequency=frequency, length=len(values))
