@@ -233,6 +233,7 @@ FIELDS = {
     "native_tramoseats_fit": "initial=@initial final=@final merged=@merged finalSA finalTrend finalIrregular finalSeasonal series_forecast_stdev calendar_effect calendar_effect_forecast likelihood residuals.tsres residuals.lb.value",
 }
 TD_FIELDS = " diagnostics.td.ftest.sa diagnostics.td.ftest.i"
+SEATS_MODEL_FIELDS = " parameters_cut_off model_approximated noisy_model_used model_changed effective_model"
 X13 = "status finalSA finalTrend finalIrregular preadjustment.tables=preadjustment finals.tables=finals results.d10 results.d11 results.d12 results.d13 results.c17 selection.b.tables=selection.b.tables selection.c.tables=selection.c.tables selection.d.tables=selection.d.tables"
 for route in ("native_x13_fit", "native_x13_estimated_fit", "native_x13_fit_automatic"):
     FIELDS[route] = X13
@@ -358,6 +359,8 @@ def paired_fields(reference, archived):
         return fields
     fields.update(seasonal_spectral_peaks=".", fitted_arma_information=".")
     fields["capabilities"] += " td_tests.frequencies td_tests.fields"
+    for route in ("seats_extract_wk", "seats_from_tramo", "native_tramoseats_fit"):
+        fields[route] += SEATS_MODEL_FIELDS
     for route in ("native_x13_fit", "native_x13_estimated_fit", "native_x13_fit_automatic", "native_tramoseats_fit"):
         fields[route] += TD_FIELDS
     fields["interpolation_information"] += " points_original"
@@ -425,7 +428,7 @@ def variant_fields(manifest, variants, archived):
         elif name.startswith("seats_"):
             extra[name] = "initial=@initial final=@final merged=@merged finalSA finalTrend finalIrregular finalSeasonal series_forecast_stdev residuals.tsres residuals.lb.value"
             if not archived:
-                extra[name] += TD_FIELDS
+                extra[name] += TD_FIELDS + SEATS_MODEL_FIELDS
                 extra[name] += " likelihood regression_covariance model.mean_coefficient series series_forecast_domain"
                 extra[name] += " model.d model.bd" if name in ("seats_RSA0", "seats_gaps") else " model.parameters"
     return extra

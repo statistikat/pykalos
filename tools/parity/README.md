@@ -44,7 +44,7 @@ Exact mode checks both the type and the position of each missing flag in nested 
 
 The comparator requires both `td.ftest.sa` and `td.ftest.i` with their statistics and p-values on all 22 fit cases. The quarterly cases include all seven TRAMO/SEATS templates, all three estimated X-13 templates, a fixed X-13 fit and an automatic fit with three backcasts and two forecasts. Direct tests also compare the full and last spans at both frequencies. Regenerate earlier exports to include the new cases.
 
-The comparator checks all three Wiener–Kolmogorov tests in both low-level SEATS calls, the monthly RSA5 fit and all seven quarterly templates. To replay a historical pair of builds from before fitted ARMA information and spectral peaks, pass `--legacy-arma`. For older pairs also missing the WK tests, add `--legacy-seats`. Each option rejects references that already contain the corresponding outputs.
+The comparator checks all three Wiener–Kolmogorov tests, the effective extraction model and the flags for clipping, approximation and added noise in both low-level SEATS calls, the monthly RSA5 fit and all seven quarterly templates. To replay a historical pair of builds from before fitted ARMA information and spectral peaks, pass `--legacy-arma`. For older pairs also missing the WK tests, add `--legacy-seats`. Each option rejects references that already contain the corresponding outputs.
 
 ## Cross-provider checks
 
@@ -98,12 +98,15 @@ quarterly effects decay by its cube per quarter. In the case names,
 a 0.5 override and revised history. Regenerate references with a build
 of rkalos that preserves the effective TC rate.
 
-With an rkalos build that preserves fixed SARIMA coefficients, add
-`--fixed` to both commands to run 48 cases. The eight additional cases
-replay and extend monthly estimated and automatic fits with the ordinary
-MA coefficient fixed and the seasonal MA coefficient either fixed or free.
-The checks compare each fixed value with the requested restriction as
-well as comparing all outputs across languages.
+The Linux smoke workflow runs 56 cases with `--fixed` on both commands.
+Eight extra cases replay and extend monthly estimated and automatic fits
+with the ordinary MA coefficient fixed and the seasonal MA either fixed
+or free. Eight more restrict estimation to the first 120 or last 84
+observations of a 132-month release. The latter also hold the ordinary MA
+coefficient fixed. The checks verify each restriction and normalize
+R's one-based inclusive dates to Python's zero-based half-open intervals
+before comparing all outputs. Use matching builds that retain both
+the coefficient restrictions and the estimation windows.
 
 ```sh
 Rscript tools/parity/refresh.R /tmp/refresh-fixed.json --fixed

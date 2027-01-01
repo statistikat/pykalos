@@ -158,6 +158,19 @@ Each test reports `status`, the sample size `n`, `estimate`, `theory`,
 using a p-value. Undefined numbers are `None`. For example, a missing
 seasonal component leaves the irregular variance test available on its own.
 
+On the same routes, `fit["effective_model"]` describes the model SEATS
+actually used for extraction. It contains `period`, orders `p, d, q, bp, bd, bq`,
+coefficient lists `phi, theta, bphi, btheta`, `mean_correction`, `log` and
+`innovation_variance`. The `noise_variance` field gives the added white
+noise per unit of innovation variance. The effective model is `None` if
+extraction fails. A full fit keeps the original TRAMO model in `fit["model"]`.
+
+The top-level flag `parameters_cut_off` records coefficient clipping during
+validation. `model_approximated` records a replacement by the legacy
+approximation and `noisy_model_used` records added noise. The existing
+`model_changed` flag is true for either replacement or added noise.
+Clipping alone leaves it false.
+
 The preprocessing residuals are in `fit["residuals"]`, with their start year
 and period, the residual vector (`tsres`), its standard error (`ser`) and
 the Ljung–Box test (`lb`). This test uses 24 monthly or 16 quarterly lags.
@@ -309,6 +322,14 @@ settings. It re-estimates the free coefficients and returns `adjusted`,
 can change. Save the original fit and pass it as `previous` on each update
 until the next model selection. Neither the extracted structure nor a
 refresh result can serve as `previous`.
+
+When `control["estimation"]` restricts the initial fit, the structure
+records both zero-based endpoints. For example, `[12, 132]` keeps
+observations 12 through 131 for estimation on every release, even if the
+first release ended there. X-11 still adjusts the complete series. An
+omitted window or one covering the full original sample grows with the
+release. Refit older restricted or interpolated fits if they lack the
+window or the original number of missing observations.
 
 For example, fix the ordinary MA coefficient and let the seasonal MA
 coefficient change as observations arrive.

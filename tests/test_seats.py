@@ -88,8 +88,14 @@ class SeatsOracle(unittest.TestCase):
                 result = pykalos.seats_extract_wk(**options)
                 self.assertEqual([result["status"]], facts[cid, "status"])
                 self.assertEqual("diagnostics" in result, result["status"] == "ok")
+                self.assertEqual(result["effective_model"] is not None, result["status"] == "ok")
+                self.assertEqual(result["model_changed"], result["model_approximated"] or result["noisy_model_used"])
                 if result["status"] == "ok":
                     self.assertIn("seats_wk", result["diagnostics"])
+                    model = result["effective_model"]
+                    self.assertEqual(model["period"], options["frequency"])
+                    for order, coefficients in (("p", "phi"), ("bp", "bphi"), ("q", "theta"), ("bq", "btheta")):
+                        self.assertEqual(model[order], len(model[coefficients]))
                 for phase, key in (("initial", "init"), ("final", "final")):
                     expected = facts[cid, key] if result["status"] == "ok" else []
                     self.assertEqual(len(result[phase]), len(expected))
@@ -152,6 +158,8 @@ class SeatsOracle(unittest.TestCase):
                 approximated += header[10] == "true"
                 result = pykalos.seats_from_tramo(**options)
                 self.assertEqual(result["status"], "ok")
+                self.assertEqual(result["model_approximated"], header[10] == "true")
+                self.assertIsNotNone(result["effective_model"])
                 for key, phase in (("wk", "final"), ("merged", "merged")):
                     rows = [row for row in records if row[0] == key]
                     points += check_hex_rows(self, result[phase], rows)
@@ -206,6 +214,32 @@ class SeatsDiagnostics(unittest.TestCase):
         _, *data = (EVIDENCE / "x13-refusal-jvm-profiles" / "air.csv").read_text().splitlines()
         cls.air = list(map(float, data))
 
+    def test_validation_retry_and_noise_report_the_extraction_model(self):
+        opts = dict(d=1, bd=1, theta=[-.99])
+        clipped = pykalos.seats_extract_wk(self.air, 1, btheta=[-.4], **opts)
+        self.assertTrue(clipped["parameters_cut_off"])
+        self.assertFalse(clipped["model_changed"])
+        self.assertEqual(clipped["effective_model"], dict(
+            period=12, p=0, d=1, q=1, bp=0, bd=1, bq=1, phi=[], bphi=[], theta=[-.95], btheta=[-.4],
+            mean_correction=True, log=False, innovation_variance=1., noise_variance=0.))
+        retry = pykalos.seats_extract_wk(self.air, 1, btheta=[.8], **opts)
+        self.assertTrue(retry["parameters_cut_off"])
+        self.assertTrue(retry["model_approximated"])
+        self.assertTrue(retry["model_changed"])
+        self.assertFalse(retry["noisy_model_used"])
+        replacement = pykalos.seats_extract_wk(self.air, 1, d=1, bd=1, theta=[-.95], btheta=[-.1])
+        for field in ("effective_model", "initial", "final", "diagnostics"):
+            self.assertEqual(retry[field], replacement[field])
+
+        noisy = pykalos.seats_extract_wk(self.air, 1, d=1, bd=1, phi=[-.4], theta=[-.9],
+                                        btheta=[.8], approximation="noisy")
+        self.assertFalse(noisy["parameters_cut_off"])
+        self.assertFalse(noisy["model_approximated"])
+        self.assertTrue(noisy["noisy_model_used"])
+        self.assertTrue(noisy["model_changed"])
+        self.assertEqual(noisy["effective_model"]["phi"], [-.4])
+        self.assertAlmostEqual(noisy["effective_model"]["noise_variance"], 1.6030244250027492, delta=1e-8)
+
     def test_kalman_trend_uncertainty_with_backcasts(self):
         # Backcasts supply no observations. The first trend standard error
         # should stay at the no-backcast value for an integrated airline.
@@ -242,6 +276,7 @@ class SeatsDiagnostics(unittest.TestCase):
                                            likelihood["estimated"], **options)
         for result in (raw, bridge):
             self.assertEqual(result["diagnostics"]["seats_wk"], tests)
+            self.assertEqual(result["effective_model"], fit["effective_model"])
 
     def test_stock_p_values_and_sibling_diagnostics(self):
         for template, seasonal, irregular, cross in (
@@ -265,6 +300,7 @@ class SeatsDiagnostics(unittest.TestCase):
     def test_quarterly(self):
         totals = [sum(self.air[i:i+3]) for i in range(0, len(self.air), 3)]
         fit = pykalos.tramoseats_fit(totals, start_year=1949, frequency=4, template="RSA3", forecast=4)
+        self.assertEqual(fit["effective_model"]["period"], 4)
         tests = fit["diagnostics"]["seats_wk"]
         for name, n, p in (("seasonal_variance", 45, .815247313109145),
                            ("irregular_variance", 48, .522497520188935),

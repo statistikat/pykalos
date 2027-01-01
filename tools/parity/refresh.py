@@ -24,6 +24,9 @@ def main(path, *, fixed=False):
         required.update(f"fixed_{route}_{restriction}_{release}"
                         for route in ("estimated", "automatic")
                         for restriction in ("both", "first") for release in ("replay", "extend"))
+        required.update(f"window_{route}_{span}_{release}"
+                        for route in ("estimated", "automatic")
+                        for span in ("early", "late") for release in ("replay", "extend"))
     if cases.keys() != required:
         raise ValueError(f"Unexpected refresh cases {cases.keys() ^ required}")
     total = 0
@@ -34,11 +37,14 @@ def main(path, *, fixed=False):
         frequency = domain["frequency"]
         # R controls refer to observations starting at 1. Python positions,
         # including the positions returned in the snapshot, start at 0.
-        for outlier in args.get("control", {}).get("outliers", []):
+        control = args.get("control", {})
+        for outlier in control.get("outliers", []):
             outlier["position"] -= 1
-        if name.startswith("fixed_"):
-            values = args["control"]["fixed_coefficients"]
-            args["control"]["fixed_coefficients"] = [None if v == "NA" else v for v in values]
+        if "estimation" in control:
+            control["estimation"][0] -= 1
+        if "fixed_coefficients" in control:
+            values = control["fixed_coefficients"]
+            control["fixed_coefficients"] = [None if v == "NA" else v for v in values]
         if "template" in args:
             fit = pykalos.native_x13_estimated_fit(case["previous"], frequency=frequency,
                 start_year=domain["start_year"], start_month=domain["start_period"], **args)
@@ -54,7 +60,11 @@ def main(path, *, fixed=False):
         refresh = pykalos.native_x13_refresh(case["series"], fit)
         if refresh["structure"] != snapshot:
             raise ValueError(f"{name} changed the selected structure")
-        if name.startswith("fixed_"):
+        if name.startswith("window_"):
+            span = [0, 120] if "_early_" in name else [48, 132]
+            if snapshot.get("estimation") != span:
+                raise ValueError(f"{name} lost the estimation window")
+        if name.startswith("fixed_") or name.startswith("window_") and "_late_" in name:
             requested = [-.5, -.5 if "_both_" in name else None]
             if snapshot.get("fixed_coefficients") != requested:
                 raise ValueError(f"{name} lost the coefficient restrictions")
@@ -72,5 +82,5 @@ def main(path, *, fixed=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("path")
-    parser.add_argument("--fixed", action="store_true", help="Require all eight constrained-model cases")
+    parser.add_argument("--fixed", action="store_true", help="Require fixed coefficients and estimation windows")
     main(**vars(parser.parse_args()))

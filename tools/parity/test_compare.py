@@ -86,6 +86,17 @@ class ProviderComparisons(unittest.TestCase):
             check(pick(current, field), {"cross_correlation": {"p_value": 0.100000003}},
                   f"seats_RSA3.{field}", cross_provider=True)
 
+    def test_seats_effective_models_required_for_all_current_routes(self):
+        routes = ("seats_extract_wk", "seats_from_tramo", "native_tramoseats_fit")
+        variants = ("seats_RSA0", "seats_RSA5", "seats_kalman", "seats_gaps")
+        for archived in (False, True):
+            manifest = paired_fields({}, archived=archived)
+            combined = manifest | variant_fields(manifest, variants, archived=archived)
+            for case in routes + variants:
+                for field in ("parameters_cut_off", "model_approximated", "noisy_model_used",
+                              "model_changed", "effective_model"):
+                    self.assertEqual(field in combined[case].split(), not archived, (case, field))
+
     def test_trading_day_records_are_required_on_both_components(self):
         manifest = paired_fields({}, archived=False)
         variants = ("seats_RSA3", "x13_RSA2c", "automatic_quarterly", "fixed_quarterly")

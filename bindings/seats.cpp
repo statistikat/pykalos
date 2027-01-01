@@ -37,10 +37,25 @@ py::dict wk_test(const kalos::seats_wk_test& test) {
                     "standard_error"_a=number(test.standard_error), "p_value"_a=number(test.p_value));
 }
 
+py::object effective_model(const std::optional<kalos::seats_effective_model>& model) {
+    if (!model) return py::none();
+    const auto& m = *model;
+    const auto [p, d, q, bp, bd, bq] = m.orders();
+    return py::dict("period"_a=m.period, "p"_a=p, "d"_a=d, "q"_a=q, "bp"_a=bp, "bd"_a=bd, "bq"_a=bq,
+                    "phi"_a=m.phi, "bphi"_a=m.bphi, "theta"_a=m.theta, "btheta"_a=m.btheta,
+                    "mean_correction"_a=m.mean_correction, "log"_a=m.log,
+                    "innovation_variance"_a=m.innovation_variance, "noise_variance"_a=m.noise_variance);
+}
+
 py::dict extraction(const kalos::seats_extract_wk_result& wk, py::dict diagnostics = py::dict()) {
     const auto status = wk.fact("status");
     py::dict result("status"_a=status, "initial"_a=components(wk.initial_components()),
-                    "final"_a=components(wk.final_components()));
+                    "final"_a=components(wk.final_components()),
+                    "effective_model"_a=effective_model(wk.effective_model),
+                    "parameters_cut_off"_a=wk.parameters_cut_off,
+                    "model_approximated"_a=wk.model_approximated,
+                    "noisy_model_used"_a=wk.noisy_model_used,
+                    "model_changed"_a=wk.model_changed);
     if (status == "ok") {
         const auto& tests = wk.wk_diagnostics;
         diagnostics["seats_wk"] = py::dict(
@@ -183,7 +198,6 @@ py::dict collect_fit(const TramoProduct& fitted, int frequency, bool include_cal
     auto diagnostics = pykalos_diagnostics::seasonality(kalos::seats_si_seasonality(
         output.decomposition.extraction.final_components(), frequency, output.preprocessing.log));
     result.attr("update")(decomposition(output.decomposition, std::move(diagnostics)));
-    result["model_changed"] = output.decomposition.extraction.model_changed;
     if (include_calendar) {
         result["calendar_effect_forecast"] = py::list();
         for (const auto& row : output.decomposition.finals) {

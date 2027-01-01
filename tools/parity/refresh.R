@@ -25,6 +25,10 @@ pair <- function(series, n, template = NULL, revised = FALSE, monthly_rate = .7,
     refresh <- native_x13_refresh(series, fit)
     stopifnot(identical(refresh$structure, structure), identical(tsp(refresh$adjusted), tsp(series)))
     # Normalize R's one-based positions and preserve vectors of length one.
+    if (!is.null(args$control$estimation)) {
+        stopifnot(identical(structure$estimation, args$control$estimation))
+        structure$estimation[1] <- structure$estimation[1] - 1L
+    }
     structure$positions <- I(structure$positions - 1L)
     structure$orders <- as.list(structure$orders)
     structure$outliers <- I(structure$outliers)
@@ -97,6 +101,18 @@ if (length(args) == 2L) {
                 if (!identical(entry$expected$structure$fixed_coefficients, fixed))
                     stop("The rkalos reference lost the fixed coefficients. Rebuild rkalos before comparing.")
                 cases[[name]] <- entry
+            }
+        }
+        n <- length(a) - 12L
+        initial <- window(a, end = time(a)[n])
+        for (span in c("early", "late")) {
+            control <- list(orders = c(0L, 1L, 1L, 0L, 1L, 1L),
+                            estimation = if (span == "early") c(1L, 120L) else c(49L, n))
+            if (span == "late") control$fixed_coefficients <- c(-.5, NA_real_)
+            for (release in c("replay", "extend")) {
+                name <- paste("window", route, span, release, sep = "_")
+                data <- if (release == "extend") a else initial
+                cases[[name]] <- pair(data, n, template, control = control)
             }
         }
     }
