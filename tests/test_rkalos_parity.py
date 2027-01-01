@@ -226,6 +226,38 @@ class PublicWorkflows(unittest.TestCase):
         self.assertEqual(rows["SeasonallyAdjusted"]["start_month"], 4)
         verify(seats, rows["SeasonallyAdjusted"]["values"], rows["Irregular"]["values"])
 
+    def test_quarterly_forecast_extension_near_unit_ma(self):
+        # Eurostat namq_10_gdp, Luxembourg GDP, CLV20_MEUR, NSA, 2011 Q1 to 2025 Q4.
+        gdp = [
+            13206.2, 13312.9, 13092.3, 13430.6, 13310.5, 13471.3, 13198.5, 13936.7,
+            13537.1, 14037.8, 13761.5, 14290.7, 13957.3, 14016.2, 14027.5, 15085.3,
+            14298.0, 14678.3, 14370.1, 15034.7, 14816.2, 15323.0, 15184.9, 15963.4,
+            14969.6, 15476.1, 15421.3, 16227.6, 15373.8, 15727.8, 15610.9, 16382.7,
+            15594.3, 16259.3, 16116.0, 16860.3, 15939.1, 15234.1, 16297.3, 17028.7,
+            16760.1, 17156.5, 17059.1, 17993.1, 16822.5, 17093.8, 16947.4, 17348.4,
+            16775.8, 17203.0, 17041.0, 17260.0, 17316.4, 17544.0, 17044.2, 17784.3,
+            17234.3, 17541.9, 17616.3, 18261.7
+        ]
+        fit = kalos.x13_automatic(
+            gdp, frequency=4, start_year=2011, forecast=-1, mode="additive",
+            outliers=True, outlier_types=("AO", "LS", "TC"),
+            automatic_trading_days=True, td_clustering=0, use_easter_detection=True,
+        )
+        self.assertTrue(fit["available"] and fit["mean"] and fit["log"])
+        self.assertAlmostEqual(fit["coefficients"][3][0], -1, delta=1e-8)
+        self.assertEqual(fit["forecast_domain"], {"start_year": 2026, "start_period": 1, "length": 4})
+
+        # JDemetra+ 3.9 RSA4, table A1a. Use an absolute error in the original
+        # units to detect the former mean correction error (over 1e-8).
+        expected = [17577.739432662522, 17957.992226157563,
+                    17723.528346371688, 18463.154857619287]
+        a1a = fit["preadjustment"]["a1a"]
+        self.assertEqual(len(a1a), len(expected))
+        for value, reference in zip(a1a, expected):
+            self.assertAlmostEqual(value, reference, delta=1e-9)
+        self.assertAlmostEqual(fit["diagnostics"]["td.ftest.sa"]["pvalue"],
+                               0.07749577369875951, delta=2e-8)
+
     def test_quarterly_fixed_fit(self):
         data = [20 + (i % 7) * (i % 5) + i / 4 for i in range(1, 145)]
         fit = kalos.x13_fit(data, frequency=4, start_period=2, seasonal=["s3x9"] * 4, trend_length=5)
