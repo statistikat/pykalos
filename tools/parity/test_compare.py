@@ -73,6 +73,18 @@ class ProviderComparisons(unittest.TestCase):
         self.assertIn("regression_covariance", manifest["native_tramoseats_fit"])
         self.assertIn("likelihood", manifest["native_x13_fit_automatic"])
 
+    def test_quarterly_tramo_compares_dates_diagnostics_and_selected_calendar(self):
+        manifest = paired_fields({}, archived=False)
+        cases = ("tramo_minimum_TR1", "tramo_outlier_TR3", "tramo_gaps_TRfull")
+        extra = variant_fields(manifest, cases, archived=False)
+        for case in cases:
+            fields = extra[case].split()
+            for field in ("residuals.start_year", "residuals.start_month", "residuals.tsres",
+                          "residuals.lb.lags", "residuals.lb.pvalue", "residuals.doornikhansen.pvalue",
+                          "model.outliers=@outliers", "model.orders=@model_orders", "likelihood"):
+                self.assertIn(field, fields)
+            self.assertEqual("model.calendar=@calendar" in fields, case.endswith("TRfull"))
+
     def test_seats_diagnostics_are_required_except_for_archives(self):
         old = {"diagnostics": {"combined_seasonality": {}}}
         current = {"diagnostics": {"seats_wk": {"cross_correlation": {"p_value": 0.1}}}}

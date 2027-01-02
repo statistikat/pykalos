@@ -1,8 +1,9 @@
-"""Public TR1 preprocessing on complete dated observations."""
+"""Public TRAMO preprocessing on monthly and quarterly observations."""
+from datetime import date
 import unittest
 
 import pykalos
-from test_seats import bits, check_hex_rows, from_hex, grouped_records
+from test_seats import EVIDENCE, bits, check_hex_rows, from_hex, grouped_records
 
 
 def check_preprocessing(test, result, records):
@@ -193,9 +194,74 @@ class PublicTr1(unittest.TestCase):
     def test_refusals(self):
         spec = dict(series=[1.]*36, start_year=1990, start_month=1)
         for extra in (dict(series=[1.]*23), dict(series=[float("nan")]*36), dict(start_month=13),
-                      dict(start_year=1.), dict(frequency=4)):
+                      dict(start_year=1.), dict(frequency=2)):
             with self.subTest(extra=extra), self.assertRaises((ValueError, TypeError)):
                 pykalos.estimate_tramo_tr1(**(spec | extra))
+
+
+class QuarterlyPreprocessing(unittest.TestCase):
+    domain = dict(start_year=1950, start_month=2, frequency=4)
+    solvers = (("TR1", pykalos.estimate_tramo_tr1), ("TR3", pykalos.estimate_tramo_tr3),
+               ("TRfull", pykalos.estimate_tramo_trfull))
+
+    @classmethod
+    def setUpClass(cls):
+        air = (EVIDENCE / "x13-refusal-jvm-profiles" / "air.csv").read_text().splitlines()[1:]
+        cls.totals = [sum(map(float, air[i:i + 3])) for i in range(15, len(air), 3)]
+
+    def test_quarterly_preprocessing_matches_full_pipeline(self):
+        caps = pykalos.capabilities()["tramo_preprocessing"]
+        self.assertEqual(caps["frequencies"], (4, 12))
+        self.assertEqual(caps["quarterly_templates"], tuple(name for name, _ in self.solvers))
+        self.assertEqual(caps["quarterly_minimum_observations"], 22)
+        gaps = self.totals.copy()
+        gaps[6] = gaps[11] = float("nan")
+        for name, estimate in self.solvers:
+            for case, values in (("complete", self.totals), ("gaps", gaps), ("minimum", self.totals[:22])):
+                with self.subTest(template=name, case=case):
+                    fit = estimate(iter(values), **self.domain)
+                    self.assertEqual(fit["status"], "available")
+                    alias = "rsa" + name[2:]
+                    public = pykalos.native_tramo_preprocess(values, alias, **self.domain)
+                    self.assertEqual(public, dict(fit, template=name))
+                    full = pykalos.tramoseats_fit(values, template=alias, **self.domain)
+                    self.assertEqual(full["preprocessing_status"], fit["status"])
+                    for field in ("model", "variables", "regression_covariance", "likelihood", "residuals"):
+                        self.assertEqual(fit[field], full[field], field)
+                    residuals = fit["residuals"]
+                    self.assertEqual(residuals["lb"]["lags"], 16)
+                    first = 4 * 1950 + 1 + len(values) - len(residuals["tsres"])
+                    self.assertEqual((residuals["start_year"], residuals["start_month"]),
+                                     (first // 4, first % 4 + 1))
+                    if case == "minimum" and name == "TR1":
+                        self.assertEqual(len(residuals["tsres"]), 17)
+
+    def test_quarterly_outlier_uses_calendar_date(self):
+        values = self.totals.copy()
+        values[15] *= 3
+        fit = pykalos.estimate_tramo_tr1(values, **self.domain)
+        term, = fit["model"]["outliers"]
+        self.assertEqual((term["name"], term["position"]), ("AO (1954-01-01)", 15))
+
+    def test_quarterly_working_days(self):
+        # JDemetra+ 3.9 TRfull reference for quarterly weekday counts beginning in Q2.
+        starts = [date(1985 + i // 4, 3 * (i % 4) + 1, 1).toordinal() for i in range(1, 110)]
+        values = []
+        for i, (start, end) in enumerate(zip(starts, starts[1:]), 1):
+            weekdays = sum(date.fromordinal(d).weekday() < 5 for d in range(start, end))
+            values.append(1000 + (i + 1)**3 % 29 + i + 15 * weekdays + (26, -15, -40, 32)[(i - 1) % 4])
+        fit = pykalos.estimate_tramo_trfull(values, start_year=1985, start_month=2, frequency=4)
+        calendar = fit["model"]["calendar"]
+        self.assertEqual(calendar["trading_days"], "working_days")
+        self.assertAlmostEqual(calendar["coefficients"]["td"], 0.0024467106719716714, delta=1e-10)
+
+    def test_quarterly_refusals(self):
+        for name, estimate in self.solvers:
+            for extra in (dict(series=self.totals[:21]), dict(start_month=5), dict(start_month=0),
+                          dict(series=[float("nan")] + self.totals), dict(series=self.totals + [float("nan")]),
+                          dict(series=self.totals[:5] + [float("inf")] + self.totals[6:])):
+                with self.subTest(template=name, extra=extra), self.assertRaises(ValueError):
+                    estimate(**(dict(series=self.totals) | self.domain | extra))
 
 
 class PublicTr3(unittest.TestCase):
@@ -246,7 +312,7 @@ class PublicTr3(unittest.TestCase):
         self.assertEqual(cap["residuals"], ("tsres", "ser", "lb", "doornikhansen"))
         self.assertTrue(cap["automatic_identification"])
         self.assertTrue(cap["series_forecast_stdev"])
-        for extra in (dict(series=[1.]*23), dict(series=[float("nan")]*36), dict(start_month=13), dict(frequency=4)):
+        for extra in (dict(series=[1.]*23), dict(series=[float("nan")]*36), dict(start_month=13), dict(frequency=2)):
             with self.subTest(extra=extra), self.assertRaises((ValueError, TypeError)):
                 pykalos.estimate_tramo_tr3(**(dict(series=[1.]*48) | domain | extra))
 

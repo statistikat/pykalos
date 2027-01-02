@@ -61,7 +61,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: statistikat/rkalos
-          ref: 5ab9e2e431aea778b6e8580516f343a5aafdf032
+          ref: b5cb9c4b676cc18743559242c9c0b7885e2da8fa
           path: rkalos
       - uses: r-lib/actions/setup-r@v2
         if: matrix.python == '3.12' && matrix.dependencies == 'minimal'

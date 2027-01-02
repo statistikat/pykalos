@@ -108,6 +108,14 @@ span$outliers$used <- TRUE
 variants$limited_span <- do.call(native_x13_fit_automatic,
     c(list(series=replace(a,81,a[81]+300),forecast=4L), span))
 q <- window(aggregate(a,nfrequency=4),start=c(1950,2))
+quarterly_tramo <- list(complete=q, minimum=window(q, end=c(1955,3)),
+                        gaps=replace(q,c(7L,12L),NA_real_), outlier=replace(q,16L,3*q[16L]))
+for (case in names(quarterly_tramo)) {
+    for (preset in c("TR1", "TR3", "TRfull")) {
+        key <- paste("tramo", case, preset, sep="_")
+        variants[[key]] <- native_tramo_preprocess(quarterly_tramo[[case]], preset)
+    }
+}
 quarterly_gaps <- replace(q, c(1L, 7L, length(q)), NA_real_)
 variants$prepare_quarterly <- tramo_prepare_model(quarterly_gaps, "TR1")
 variants$filter_quarterly <- x11_filter(quarterly_gaps, "trend")
@@ -125,6 +133,11 @@ variants$arma_tr0 <- fitted_arma_information(variants$seats_RSA0)
 variants$arma_quarterly <- fitted_arma_information(variants$x13_RSA0)
 # Strip S3 classes and serialize data frames by column, retaining missing entries.
 plain <- function(v) {
+    if (inherits(v, "native_tramo_preprocess")) {
+        first <- start(v$residuals$tsres)
+        v$residuals$start_year <- first[1]
+        v$residuals$start_month <- first[2]
+    }
     # Preserve the forecast start period before removing time series attributes.
     if (is.list(v) && identical(v$method, "tramoseats") && is.ts(v$series_forecast_stdev)) {
         first <- start(v$series_forecast_stdev)

@@ -34,7 +34,13 @@ This verifies both installed commits against their locks, then compares the repo
 
 ## Coverage
 
-The 91 cases use AirPassengers, copies with missing observations or an outlier at the end of a detection window, quarterly totals starting in the second quarter, and UKgas. Comparisons include component series, B/C/D tables, forecasts, fitted ARMA scores and covariance, regression covariance, residuals, spectral peaks and SEATS Kalman smoothing. The adapters account for calendar masks, R's one-based indices, and differences in the bindings' table layouts.
+The 103 cases use AirPassengers, copies with missing observations or an outlier at the end of a detection window, quarterly totals starting in the second quarter, and UKgas. Comparisons include component series, B/C/D tables, forecasts, fitted ARMA scores and covariance, regression covariance, residuals, spectral peaks and SEATS Kalman smoothing. The adapters account for calendar masks, R's one-based indices, and differences in the bindings' table layouts.
+
+The 12 standalone quarterly TRAMO cases test TR1, TR3 and TRfull on complete
+data, a minimum sample of 22 quarters, two internal gaps and an injected
+outlier. They check model selection, outlier dates, calendar terms where
+applicable, and residual dates, values and diagnostics. Regenerate the R
+reference with a build that supports quarterly preprocessing.
 
 Two quarterly cases introduce gaps at the first, seventh and last observations. They check TRAMO interpolation and missing positions, and X-11 trend values and missing flags. Regenerate older reference files to include these cases.
 
