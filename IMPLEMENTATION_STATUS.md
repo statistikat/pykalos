@@ -4,7 +4,7 @@ The [README](README.md) describes the current workflows. The
 [core lock](core.lock.json) identifies the bundled Kalos revision.
 Fixed, automatic and estimated X-13 and all seven TRAMO–SEATS templates
 support monthly and quarterly data. Standalone TRAMO preprocessing
-supports monthly TR1, TR3 and TRfull. Estimated and automatic X-13 and
+supports TR1, TR3 and TRfull at both frequencies. Estimated and automatic X-13 and
 TRAMO/SEATS support dated external regressors and model controls. Stock
 X-13 fits retain the selected model for updates to later releases. See
 [paired checks](tools/parity/README.md) for the tested cases and tolerances.

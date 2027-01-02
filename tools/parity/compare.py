@@ -142,6 +142,15 @@ def evaluate(a, modules, *, gas=None):
     for preset in ("RSA0", "RSA1", "RSA2c"):
         variants["x13_" + preset] = p.x13_estimated(q, template=preset, frequency=4, start_year=1950, start_month=2)
     if gas is not None:
+        quarterly_tramo = {
+            "complete": q, "minimum": q[:22],
+            "gaps": [math.nan if i in (6, 11) else v for i, v in enumerate(q)],
+            "outlier": q[:15] + [3 * q[15]] + q[16:],
+        }
+        for case, values in quarterly_tramo.items():
+            for preset in ("TR1", "TR3", "TRfull"):
+                variants[f"tramo_{case}_{preset}"] = p.native_tramo_preprocess(
+                    values, preset, frequency=4, start_year=1950, start_month=2)
         quarterly_gaps = q.copy()
         quarterly_gaps[0] = quarterly_gaps[-1] = None
         quarterly_gaps[6] = math.nan
@@ -359,6 +368,8 @@ def paired_fields(reference, archived):
         return fields
     fields.update(seasonal_spectral_peaks=".", fitted_arma_information=".")
     fields["capabilities"] += " td_tests.frequencies td_tests.fields"
+    fields["capabilities"] += (" tramo_preprocessing.frequencies tramo_preprocessing.quarterly_templates"
+                               " tramo_preprocessing.minimum_observations tramo_preprocessing.quarterly_minimum_observations")
     for route in ("seats_extract_wk", "seats_from_tramo", "native_tramoseats_fit"):
         fields[route] += SEATS_MODEL_FIELDS
     for route in ("native_x13_fit", "native_x13_estimated_fit", "native_x13_fit_automatic", "native_tramoseats_fit"):
@@ -367,6 +378,9 @@ def paired_fields(reference, archived):
     fields["native_tramoseats_fit"] += " series_forecast_domain"
     for route in ("native_tramo_preprocess", "native_tramoseats_fit"):
         fields[route] += " regression_covariance model.parameters model.mean_coefficient template"
+    fields["native_tramo_preprocess"] += (" status model.log model.mean_correction residuals.start_year"
+                                          " residuals.start_month residuals.lb.pvalue residuals.lb.df residuals.lb.lags"
+                                          " residuals.doornikhansen.pvalue residuals.doornikhansen.df")
     for route in ("native_x13_estimated_fit", "native_x13_fit_automatic"):
         fields[route] += " regression_covariance likelihood series fitted"
     return fields
@@ -421,6 +435,8 @@ def variant_fields(manifest, variants, archived):
         extra["gaps_auto"] = extra["limited_span"] = manifest["native_x13_fit_automatic"]
         extra["gaps_tramo"] = manifest["native_tramo_preprocess"].replace(" model.calendar=@calendar", "")
     for name in variants:
+        if name.startswith("tramo_"):
+            extra[name] = manifest["native_tramo_preprocess"] if name.endswith("_TRfull") else extra["gaps_tramo"]
         if name.startswith("x13_"):
             extra[name] = manifest["native_x13_estimated_fit"]
         if name in ("seats_kalman", "seats_variance", "seats_variance_quarterly"):

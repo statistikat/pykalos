@@ -14,7 +14,7 @@ regenerate R reference values.
 | Regressors and fit controls | Supply `td`, `user`, `td_test` and `control` to estimated X-13, automatic X-13 or TRAMO/SEATS. |
 | X-13 release updates | `native_x13_structure` extracts the selected model. `native_x13_refresh` re-estimates it for a revised or longer series. |
 | Independent series | `fit_batch` accepts named requests for `x13_estimated`, `x13_automatic` and `tramoseats`. Each outcome carries its fit, status and any error. |
-| TRAMO/SEATS adjustment | `tramoseats_fit` supports monthly and quarterly RSA0 through RSA5 and RSAfull. Use `native_tramo_preprocess` for monthly TR1, TR3 and TRfull preprocessing. |
+| TRAMO/SEATS adjustment | `tramoseats_fit` supports monthly and quarterly RSA0 through RSA5 and RSAfull. Use `native_tramo_preprocess` for standalone TR1, TR3 and TRfull at either frequency. |
 | SARIMA inference | `prepare_inputs`, fixed and regression likelihoods, ARMA parameter mapping, optimization, identification, information matrices, residuals, interpolation, forecasts and original-scale prediction moments. |
 | X-11 stages | Filter weights and endpoints, seasonal processing, Henderson trend selection, moving seasonality ratio (MSR) selection and resolution, normalization and initial additive B tables. |
 | Diagnostics | `fitted_arma_information`, `seasonal_spectral_peaks`, `monthly_adjusted_seasonality` and `native_residual_trading_days_tests`. Successful estimated X-13 fits also return the M-statistics and irregular forecast. |
@@ -134,9 +134,23 @@ comparison and the mean, leap-year and Easter t statistics and retention decisio
 start year, start month, length and significance. It returns the late controller's
 F statistic, upper-tail probability and decision to refit.
 
-Call `estimate_tramo_tr1(series, start_year=1990, start_month=1)` for stock
-TR1 preprocessing of a monthly series. Its result gives the fitted
-model, regression variables in model order with zero-based outlier positions,
+Use `native_tramo_preprocess` to fit TR1, TR3 or TRfull independently of
+SEATS. Supply at least 24 monthly or 22 quarterly observations. The first
+and last values must be finite. Mark internal gaps with `float("nan")`.
+For example, to fit a quarterly series starting in the second quarter of
+1990, use
+
+```python
+fit = pykalos.native_tramo_preprocess(
+    series, "TR3", start_year=1990, start_month=2, frequency=4
+)
+```
+
+The direct calls `estimate_tramo_tr1`, `estimate_tramo_tr3` and
+`estimate_tramo_trfull` accept the same date and frequency arguments.
+With `frequency=4`, `start_month` specifies the quarter from 1 through 4
+for both the input series and the residuals. The fitted record includes
+the model, regression variables in model order, zero-based outlier positions,
 likelihood statistics and dated residuals.
 
 For monthly or quarterly observations, `tramoseats_fit(series, start_year=1990,
@@ -191,7 +205,7 @@ mode. An unsupported fitted outlier raises `ValueError`. `estimate_tramo_tr1`
 returns the preprocessing fit independently.
 
 Use `estimate_tramo_tr3(series, start_year=..., start_month=...)` for automatic
-monthly TR3 SARIMA identification, or `tramoseats_fit(series, template="RSA3", ...)`
+TR3 SARIMA identification, or `tramoseats_fit(series, template="RSA3", ...)`
 for its SEATS decomposition. Both return the chosen orders, coefficients,
 registered effects, likelihood and dated full residuals, including their standard
 error, Ljung–Box test and Doornik–Hansen normality test. The
@@ -207,7 +221,7 @@ considers both day groupings. The `calendar` field in each template descriptor
 lists candidate effects. The fitted model reports the selected terms.
 
 `estimate_tramo_trfull(series, start_year=..., start_month=...)` fits the stock
-monthly TRfull preprocessing model. `tramoseats_fit(series, template="RSAfull", ...)`
+TRfull preprocessing model. `tramoseats_fit(series, template="RSAfull", ...)`
 also returns SEATS components, original-series forecast errors and the
 original-scale `calendar_effect` and `calendar_effect_forecast` for the
 observation and forecast domains.

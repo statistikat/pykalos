@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Added quarterly TR1, TR3 and TRfull preprocessing, including internal
+  missing values and dated residuals. Set `frequency=4` and pass a quarter
+  number as `start_month`. Monthly input remains the default.
+- Updated Kalos to `2f22d41`. Fixed-order SARIMA fits skip structural
+  zeros in whitening and factor prediction. Each fit recomputes its results.
 - Updated Kalos to `aacaffd`. Monthly regressions with sparse seasonal
   AR terms can skip zero lags during Kalman whitening. Wide designs use
   less padding by rounding the last QR block to an even column count.

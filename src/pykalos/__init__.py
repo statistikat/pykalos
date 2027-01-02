@@ -214,10 +214,10 @@ def tramo_calendar_f_test(series, *, start_year, start_month, mean, significance
         _finite_number(precision, "precision", operation))
 
 
-def _calendar_domain(series, start_year, start_month, frequency, operation, *, allow_gaps=False):
+def _calendar_domain(series, start_year, start_month, frequency, operation):
     if _fixed_integer(frequency, "frequency", operation) != 12:
         raise ValueError(f"{operation} requires monthly data (frequency 12)")
-    return (_finite_vector(series, "series", operation, allow_gaps=allow_gaps),
+    return (_finite_vector(series, "series", operation),
             _fixed_integer(start_year, "start_year", operation),
             _fixed_integer(start_month, "start_month", operation))
 
@@ -309,27 +309,40 @@ def x13_estimated(series, *, template="RSA0", start_year, start_month, frequency
     return result
 
 
-def estimate_tramo_tr1(series, *, start_year, start_month, frequency=12):
-    """Fit public TR1 preprocessing to dated monthly observations.
+def _preprocessing_domain(series, start_year, start_month, frequency, operation):
+    frequency = _fixed_integer(frequency, "frequency", operation)
+    year = _fixed_integer(start_year, "start_year", operation)
+    period = _fixed_integer(start_month, "start_month", operation)
+    if frequency not in (4, 12) or not 1 <= period <= frequency:
+        raise ValueError(f"{operation}: expected frequency 4 or 12 and a start period within the year")
+    return _finite_vector(series, "series", operation, allow_gaps=True), year, period, frequency
 
+
+def estimate_tramo_tr1(series, *, start_year, start_month, frequency=12):
+    """Fit TR1 preprocessing to monthly or quarterly observations.
+
+    For frequency=4, start_month is the quarter number (1 through 4).
     Returns the chosen transformation, fitted SARIMA model in JVM coefficient
     convention, registered outliers with zero-based observation positions,
     likelihood statistics and dated full residuals.
     """
     operation = "estimate_tramo_tr1"
-    return _kalos._estimate_tramo_tr1(*_calendar_domain(series, start_year, start_month, frequency, operation, allow_gaps=True))
+    return _kalos._estimate_tramo_tr1(*_preprocessing_domain(series, start_year, start_month, frequency, operation))
 
 
 def estimate_tramo_tr3(series, *, start_year, start_month, frequency=12):
-    """Fit the monthly TR3 automatic SARIMA model and return its dated full residuals."""
+    """Fit automatic TR3. With frequency=4, start_month is the quarter number."""
     operation = "estimate_tramo_tr3"
-    return _kalos._estimate_tramo_tr3(*_calendar_domain(series, start_year, start_month, frequency, operation, allow_gaps=True))
+    return _kalos._estimate_tramo_tr3(*_preprocessing_domain(series, start_year, start_month, frequency, operation))
 
 
 def estimate_tramo_trfull(series, *, start_year, start_month, frequency=12):
-    """Fit monthly TRfull with automatic SARIMA, outlier and calendar selection."""
+    """Fit TRfull with automatic SARIMA, outlier and calendar selection.
+
+    With frequency=4, start_month is the quarter number.
+    """
     operation = "estimate_tramo_trfull"
-    return _kalos._estimate_tramo_trfull(*_calendar_domain(series, start_year, start_month, frequency, operation, allow_gaps=True))
+    return _kalos._estimate_tramo_trfull(*_preprocessing_domain(series, start_year, start_month, frequency, operation))
 
 
 def tramo_transform_decision(series, log_preference, precision, *, frequency=12, mean=True,
@@ -735,7 +748,11 @@ def tramoseats_fit(series, *, template="RSA0", frequency=12, start_year=1990, st
     return result
 
 def native_tramo_preprocess(series, template="TR1", **options):
-    """Fit TR1, TR3 or TRfull preprocessing on dated monthly observations."""
+    """Fit TR1, TR3 or TRfull without SEATS on monthly or quarterly data.
+
+    Supply start_year and start_month. For frequency=4, start_month and the
+    residual start_month refer to quarters. Internal NaNs mark missing values.
+    """
     solvers = {"TR1": estimate_tramo_tr1, "TR3": estimate_tramo_tr3, "TRfull": estimate_tramo_trfull}
     aliases = {prefix + name[2:].upper(): name for name in solvers for prefix in ("TR", "RSA")}
     if not isinstance(template, str) or template.upper() not in aliases:
@@ -833,7 +850,11 @@ def capabilities():
     info["adjusted_seasonality"] = {"frequency": 12, "entry_point": "monthly_adjusted_seasonality"}
     info["td_tests"] = {"frequency": 12, "frequencies": (4, 12), "fields": ("td.ftest.sa", "td.ftest.i"),
                         "entry_point": "native_residual_trading_days_tests"}
-    info["tramo_preprocessing"] = {"frequency": 12, "templates": ("TR1", "TR3", "TRfull")}
+    templates = ("TR1", "TR3", "TRfull")
+    info["tramo_preprocessing"] = {
+        "frequency": 12, "frequencies": (4, 12), "templates": templates, "quarterly_templates": templates,
+        "minimum_observations": 24, "quarterly_minimum_observations": 22,
+    }
     info["fit_controls"] = {"entry_points": ("x13_estimated", "x13_automatic", "tramoseats_fit"),
                             "keywords": ("control", "td", "user", "td_test")}
     info["x13_refresh"] = {"structure": "native_x13_structure", "entry_point": "native_x13_refresh"}

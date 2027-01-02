@@ -241,18 +241,18 @@ kalos::tramo_seats_model_request model(std::vector<double> series, const py::dic
 
 void bind_seats(py::module_& module) {
     auto bind_preprocessor = [&](const char* name, auto estimate, bool include_calendar = false) {
-        module.def(name, [estimate, include_calendar](const std::vector<double>& series, int year, int month) {
+        module.def(name, [estimate, include_calendar](const std::vector<double>& series, int year, int period, int frequency) {
             kalos::TramoFitResult fit;
             {
                 py::gil_scoped_release release;
-                fit = estimate(series, year, month);
+                fit = estimate(series, year, period, frequency);
             }
             return preprocessing(fit, include_calendar);
-        });
+        }, py::arg("series"), py::arg("year"), py::arg("period"), py::arg("frequency") = 12);
     };
-    bind_preprocessor("_estimate_tramo_tr1", kalos::estimate_tramo_tr1);
-    bind_preprocessor("_estimate_tramo_tr3", kalos::estimate_tramo_tr3);
-    bind_preprocessor("_estimate_tramo_trfull", kalos::estimate_tramo_trfull, true);
+    bind_preprocessor("_estimate_tramo_tr1", kalos::estimate_tramo_tr1_at_frequency);
+    bind_preprocessor("_estimate_tramo_tr3", kalos::estimate_tramo_tr3_at_frequency);
+    bind_preprocessor("_estimate_tramo_trfull", kalos::estimate_tramo_trfull_at_frequency, true);
     module.def("_seats_extract_wk", [](std::vector<double> series, const py::dict& spec) {
         auto request = model(std::move(series), spec);
         request.innovation_variance = spec["innovation_variance"].cast<double>();
